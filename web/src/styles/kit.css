@@ -1,0 +1,473 @@
+/*
+ * FeltPrep Studio Design Kit
+ * Pure CSS primitives built on theme.css tokens. Zero inline styles,
+ * tabular numerals on every numeric readout, and zero looping transform animations.
+ */
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	min-height: 100vh;
+	background-color: var(--color-canvas);
+	color: var(--color-ink-primary);
+	font-family: var(--font-sans);
+	line-height: 1.5;
+}
+
+a {
+	color: var(--color-border-focus);
+	text-decoration-thickness: 1.5px;
+	text-underline-offset: 3px;
+}
+
+a:hover {
+	color: var(--color-ink-primary);
+}
+
+:focus-visible {
+	outline: 2px solid var(--color-border-focus);
+	outline-offset: 2px;
+}
+
+/* Tabular numerals everywhere numbers update or align */
+.num,
+.fp-stat-value,
+.fp-grid-label,
+.fp-freq {
+	font-variant-numeric: tabular-nums;
+	font-feature-settings: 'tnum' 1;
+}
+
+.fp-mono {
+	font-family: var(--font-mono);
+}
+
+/* Layout shell */
+.fp-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: 0.75rem 1.25rem;
+	background-color: var(--color-surface);
+	border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.fp-brand {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.625rem;
+	color: var(--color-ink-primary);
+	text-decoration: none;
+	font-weight: 700;
+	letter-spacing: -0.015em;
+	font-size: 1.0625rem;
+}
+
+.fp-nav {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+}
+
+.fp-nav-link {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.375rem 0.75rem;
+	border-radius: 0.5rem;
+	color: var(--color-ink-secondary);
+	text-decoration: none;
+	font-size: 0.875rem;
+	font-weight: 500;
+	border: 1px solid transparent;
+	transition:
+		background-color 140ms ease,
+		color 140ms ease,
+		border-color 140ms ease;
+}
+
+.fp-nav-link:hover,
+.fp-nav-link[aria-current='page'] {
+	background-color: var(--color-elevated);
+	color: var(--color-ink-primary);
+	border-color: var(--color-border-subtle);
+}
+
+.fp-container {
+	max-width: 78rem;
+	margin: 0 auto;
+	padding: 1.5rem 1.25rem 3rem;
+}
+
+/* Panels & cards */
+.fp-panel {
+	background-color: var(--color-surface);
+	border: 1px solid var(--color-border-subtle);
+	border-radius: 0.75rem;
+	padding: 1.25rem;
+}
+
+.fp-subpanel {
+	background-color: var(--color-elevated);
+	border: 1px solid var(--color-border-subtle);
+	border-radius: 0.625rem;
+	padding: 0.875rem 1rem;
+}
+
+/* Typography helpers */
+.fp-kicker {
+	margin: 0 0 0.25rem;
+	font-size: 0.75rem;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--color-ink-muted);
+}
+
+.fp-h1 {
+	margin: 0;
+	font-size: 1.75rem;
+	font-weight: 750;
+	letter-spacing: -0.025em;
+	color: var(--color-ink-primary);
+}
+
+.fp-h2 {
+	margin: 0 0 0.75rem;
+	font-size: 1.125rem;
+	font-weight: 700;
+	letter-spacing: -0.015em;
+	color: var(--color-ink-primary);
+}
+
+.fp-lead {
+	margin: 0.5rem 0 0;
+	font-size: 0.9375rem;
+	color: var(--color-ink-secondary);
+	max-width: 65ch;
+}
+
+/* Stat strip */
+.fp-stat-strip {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+	gap: 0.75rem;
+}
+
+.fp-stat {
+	background-color: var(--color-elevated);
+	border: 1px solid var(--color-border-subtle);
+	border-radius: 0.625rem;
+	padding: 0.75rem 0.875rem;
+}
+
+.fp-stat-label {
+	display: block;
+	font-size: 0.75rem;
+	font-weight: 600;
+	color: var(--color-ink-muted);
+	margin-bottom: 0.25rem;
+}
+
+.fp-stat-value {
+	display: block;
+	font-size: 1.125rem;
+	font-weight: 700;
+	color: var(--color-ink-primary);
+}
+
+.fp-ev-pos {
+	color: var(--color-ev-positive);
+}
+
+.fp-ev-neg {
+	color: var(--color-ev-negative);
+}
+
+.fp-badge-measured {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	padding: 0.125rem 0.5rem;
+	border-radius: 9999px;
+	font-size: 0.75rem;
+	font-weight: 700;
+	letter-spacing: 0.02em;
+	background-color: var(--color-elevated);
+	color: var(--color-border-focus);
+	border: 1px solid var(--color-border-strong);
+}
+
+/* Action pills */
+.fp-pill-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+.fp-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	padding: 0.375rem 0.75rem;
+	border-radius: 0.5rem;
+	font-size: 0.8125rem;
+	font-weight: 700;
+	border: 1px solid transparent;
+	line-height: 1.2;
+}
+
+.fp-pill-fold {
+	background-color: var(--color-action-fold);
+	color: var(--color-action-fold-ink);
+}
+
+.fp-pill-check {
+	background-color: var(--color-action-check);
+	color: var(--color-action-check-ink);
+}
+
+.fp-pill-call {
+	background-color: var(--color-action-call);
+	color: var(--color-action-call-ink);
+}
+
+.fp-pill-bet-1 {
+	background-color: var(--color-action-bet-1);
+	color: var(--color-action-bet-1-ink);
+}
+
+.fp-pill-bet-2 {
+	background-color: var(--color-action-bet-2);
+	color: var(--color-action-bet-2-ink);
+}
+
+.fp-pill-raise {
+	background-color: var(--color-action-raise);
+	color: var(--color-action-raise-ink);
+}
+
+.fp-pill-allin {
+	background-color: var(--color-action-allin);
+	color: var(--color-action-allin-ink);
+}
+
+/* Playing cards */
+.fp-card-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.fp-playing-card {
+	display: block;
+	width: 3rem;
+	height: auto;
+	border-radius: 0.45rem;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.fp-playing-card-lg {
+	width: 3.75rem;
+}
+
+/* Buttons */
+.fp-btn-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.625rem;
+}
+
+.fp-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.45rem;
+	padding: 0.5rem 1rem;
+	border-radius: 0.5rem;
+	font-size: 0.875rem;
+	font-weight: 700;
+	cursor: pointer;
+	border: 1px solid transparent;
+	transition:
+		background-color 140ms ease,
+		border-color 140ms ease,
+		color 140ms ease;
+}
+
+.fp-btn-primary {
+	background-color: var(--color-accent);
+	color: var(--color-accent-ink);
+}
+
+.fp-btn-primary:hover {
+	background-color: var(--color-accent-hover);
+}
+
+.fp-btn-secondary {
+	background-color: var(--color-elevated);
+	color: var(--color-ink-primary);
+	border-color: var(--color-border-strong);
+}
+
+.fp-btn-secondary:hover {
+	background-color: var(--color-hover);
+}
+
+.fp-btn-danger {
+	background-color: var(--color-action-bet-2);
+	color: var(--color-action-bet-2-ink);
+}
+
+.fp-btn-danger:hover {
+	background-color: var(--color-action-allin);
+}
+
+/* Form controls */
+.fp-field-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+	gap: 1rem;
+}
+
+.fp-field {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+}
+
+.fp-label {
+	font-size: 0.8125rem;
+	font-weight: 600;
+	color: var(--color-ink-secondary);
+}
+
+.fp-input,
+.fp-select {
+	width: 100%;
+	padding: 0.5rem 0.75rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-canvas);
+	color: var(--color-ink-primary);
+	border: 1px solid var(--color-border-strong);
+	font-size: 0.875rem;
+	font-family: inherit;
+}
+
+.fp-input::placeholder {
+	color: var(--color-ink-muted);
+}
+
+.fp-help {
+	font-size: 0.75rem;
+	color: var(--color-ink-muted);
+}
+
+/* Sample 13x13 strategy cells (zero inline styles; bars drawn in SVG) */
+.fp-cell-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr));
+	gap: 0.5rem;
+}
+
+.fp-cell-card {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	border-radius: 0.5rem;
+	overflow: hidden;
+	border: 1px solid var(--color-border-strong);
+	background-color: var(--color-grid-empty);
+}
+
+.fp-cell-svg {
+	display: block;
+	width: 100%;
+	height: 3.5rem;
+}
+
+.fp-cell-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0.25rem 0.45rem;
+	background-color: var(--color-surface);
+	font-size: 0.75rem;
+	color: var(--color-ink-secondary);
+}
+
+.fp-cell-hand {
+	font-weight: 700;
+	color: var(--color-ink-primary);
+}
+
+/* Palette swatch grid */
+.fp-swatch-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+	gap: 0.75rem;
+}
+
+.fp-swatch {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	padding: 0.625rem 0.75rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-elevated);
+	border: 1px solid var(--color-border-subtle);
+}
+
+.fp-swatch-chip {
+	flex-shrink: 0;
+	width: 2.25rem;
+	height: 2.25rem;
+	border-radius: 0.375rem;
+	border: 1px solid var(--color-border-strong);
+}
+
+.fp-swatch-name {
+	font-size: 0.8125rem;
+	font-weight: 700;
+	color: var(--color-ink-primary);
+}
+
+.fp-swatch-hex {
+	font-size: 0.75rem;
+	color: var(--color-ink-muted);
+}
+
+.fp-section-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 1.5rem;
+}
+
+/* Visually-hidden SvelteKit route announcer (externalized from inline style for strict CSP) */
+#svelte-announcer {
+	position: absolute;
+	left: 0;
+	top: 0;
+	clip: rect(0 0 0 0);
+	clip-path: inset(50%);
+	overflow: hidden;
+	white-space: nowrap;
+	width: 1px;
+	height: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+	}
+}

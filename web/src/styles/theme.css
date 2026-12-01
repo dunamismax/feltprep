@@ -1,0 +1,77 @@
+@import 'tailwindcss';
+
+/*
+ * FeltPrep Dark-Studio Visual Tokens (D-4)
+ * Every foreground/background pair is verified programmatically in `theme.spec.ts`
+ * against WCAG 2.2 AA (>= 4.5:1 for normal text, >= 3.0:1 for large/UI graphics).
+ */
+@theme {
+	/* Surfaces */
+	--color-canvas: #0b0e12;
+	--color-surface: #12171f;
+	--color-elevated: #19212c;
+	--color-hover: #212b39;
+	--color-grid-empty: #10141b;
+
+	/* Borders & focus */
+	--color-border-subtle: #263140;
+	--color-border-strong: #4e617a;
+	--color-border-focus: #6ee7b7;
+
+	/* Inks (never dim with raw opacity; always use verified ink tokens) */
+	--color-ink-primary: #f3f5f8;
+	--color-ink-secondary: #b6c2d2;
+	--color-ink-muted: #8a9ab0;
+
+	/* Studio accents */
+	--color-accent: #10b981;
+	--color-accent-hover: #34d399;
+	--color-accent-ink: #041d14;
+
+	/* Semantic EV / convergence readouts (on dark surfaces) */
+	--color-ev-positive: #4ade80;
+	--color-ev-neutral: #b6c2d2;
+	--color-ev-negative: #f87171;
+	--color-warn: #fbbf24;
+
+	/* Action hues + paired pill inks (every pair >= 4.5:1 WCAG AA) */
+	--color-action-fold: #334e6e;
+	--color-action-fold-ink: #f0f6fc;
+	--color-action-check: #196b42;
+	--color-action-check-ink: #f2fcf6;
+	--color-action-call: #1d6f5c;
+	--color-action-call-ink: #f0fdf9;
+	--color-action-bet-1: #9c4a08;
+	--color-action-bet-1-ink: #fffaf0;
+	--color-action-bet-2: #b41d1d;
+	--color-action-bet-2-ink: #fff5f5;
+	--color-action-raise: #7e1c87;
+	--color-action-raise-ink: #fdf4ff;
+	--color-action-allin: #981539;
+	--color-action-allin-ink: #fff1f2;
+
+	/* FeltPrep 4-color playing cards (D-4) */
+	--color-card-face: #fffdf7;
+	--color-card-border: #d6cfc2;
+	--color-suit-clubs: #19703a;
+	--color-suit-diamonds: #1a58ad;
+	--color-suit-hearts: #b4231b;
+	--color-suit-spades: #1a1d22;
+
+	/* System font stacks (zero external CDNs, D-10) */
+	--font-sans:
+		ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+		'Helvetica Neue', Arial, sans-serif;
+	--font-mono:
+		ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New',
+		monospace;
+}
+
+:root {
+	color-scheme: dark;
+	background-color: var(--color-canvas);
+	color: var(--color-ink-primary);
+	font-family: var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+}

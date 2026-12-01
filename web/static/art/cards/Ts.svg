@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 90" width="64" height="90" role="img" aria-label="10 of spades">
+  <rect x="1" y="1" width="62" height="88" rx="7" fill="#fffdf7" stroke="#d6cfc2" stroke-width="1.5"/>
+  <text x="13" y="21" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="16" font-weight="800" letter-spacing="-0.6" fill="#1a1d22">10</text>
+  <g transform="translate(12 31) scale(0.55)">
+    <path d="M0 -10.5 C3.5 -5.8 9.2 -2.0 9.2 2.4 C9.2 5.7 6.7 7.8 3.8 7.8 C2.2 7.8 1.0 7.1 0.4 6.2 L1.8 10.5 L-1.8 10.5 L-0.4 6.2 C-1.0 7.1 -2.2 7.8 -3.8 7.8 C-6.7 7.8 -9.2 5.7 -9.2 2.4 C-9.2 -2.0 -3.5 -5.8 0 -10.5 Z" fill="#1a1d22"/>
+  </g>
+  <g transform="translate(36 56) scale(1.65)">
+    <path d="M0 -10.5 C3.5 -5.8 9.2 -2.0 9.2 2.4 C9.2 5.7 6.7 7.8 3.8 7.8 C2.2 7.8 1.0 7.1 0.4 6.2 L1.8 10.5 L-1.8 10.5 L-0.4 6.2 C-1.0 7.1 -2.2 7.8 -3.8 7.8 C-6.7 7.8 -9.2 5.7 -9.2 2.4 C-9.2 -2.0 -3.5 -5.8 0 -10.5 Z" fill="#1a1d22"/>
+  </g>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 90" width="64" height="90" role="img" aria-label="5 of hearts">
+  <rect x="1" y="1" width="62" height="88" rx="7" fill="#fffdf7" stroke="#d6cfc2" stroke-width="1.5"/>
+  <text x="12" y="21" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="19" font-weight="800" letter-spacing="-0.6" fill="#b4231b">5</text>
+  <g transform="translate(12 31) scale(0.55)">
+    <path d="M0 10.2 C-4.8 6.0 -9.6 2.2 -9.6 -2.6 C-9.6 -6.2 -7.0 -8.8 -3.9 -8.8 C-1.9 -8.8 -0.6 -7.7 0 -6.3 C0.6 -7.7 1.9 -8.8 3.9 -8.8 C7.0 -8.8 9.6 -6.2 9.6 -2.6 C9.6 2.2 4.8 6.0 0 10.2 Z" fill="#b4231b"/>
+  </g>
+  <g transform="translate(36 56) scale(1.65)">
+    <path d="M0 10.2 C-4.8 6.0 -9.6 2.2 -9.6 -2.6 C-9.6 -6.2 -7.0 -8.8 -3.9 -8.8 C-1.9 -8.8 -0.6 -7.7 0 -6.3 C0.6 -7.7 1.9 -8.8 3.9 -8.8 C7.0 -8.8 9.6 -6.2 9.6 -2.6 C9.6 2.2 4.8 6.0 0 10.2 Z" fill="#b4231b"/>
+  </g>
+</svg>

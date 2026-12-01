@@ -1,0 +1,6 @@
+packages:
+  - '.'
+saveExact: true
+engineStrict: true
+minimumReleaseAgeExclude:
+  - globals@17.15.0
