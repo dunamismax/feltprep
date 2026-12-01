@@ -1,0 +1,34 @@
+# Canonical benchmark spot: Fast CI/Dev Flop Spot
+#
+# Matches the small flop spot in `engine/tests/milestone4.rs` and `fingerprint.rs`:
+# Qs Jh 2h, tight ranges (70 vs 63 combos), 40bb effective, 1 bet size per street,
+# no raises. Exercises all 1,226 boards (49 turns x 48 rivers) in a few seconds.
+board = "Qs Jh 2h"
+oop_range = "88+,AJs+,KQs,AQo+"
+ip_range = "99+,AJs+,AQo+"
+effective_stack = 40.0
+starting_pot = 6.0
+raise_cap = 0
+max_iterations = 1000
+target_exploitability = 0.1
+alpha = 1.5
+beta = 0.0
+gamma = 2.0
+
+[sizings.oop.flop]
+bet = { percents = [50.0], allin = false }
+
+[sizings.oop.turn]
+bet = { percents = [75.0], allin = false }
+
+[sizings.oop.river]
+bet = { percents = [75.0], allin = false }
+
+[sizings.ip.flop]
+bet = { percents = [50.0], allin = false }
+
+[sizings.ip.turn]
+bet = { percents = [75.0], allin = false }
+
+[sizings.ip.river]
+bet = { percents = [75.0], allin = false }

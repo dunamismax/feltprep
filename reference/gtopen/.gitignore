@@ -1,0 +1,49 @@
+/target
+/saves
+/screenshots
+*.gto
+node_modules
+nohup.out
+batch_results.json
+log
+m5_out
+__pycache__/
+*.pyc
+.playwright-mcp/
+.cuda-nvrtc/
+*.lnk
+# Private research inputs, session backups and browser artifacts.
+/output/
+/.playwright-cli/
+# Range Lab charts are private data: local only, never committed.
+/cache/rangelab/
+
+# Research evidence is published as source/reports; physical dumps stay local.
+/web/research/postflop-gpu-20261016/local-evidence/
+/web/research/postflop-gpu-20261016/evidence/**/*.bin
+/web/research/postflop-gpu-20261016/evidence/**/*.raw
+/web/research/postflop-gpu-20261016/evidence/**/*.save
+/web/research/postflop-gpu-20261016/evidence/**/*.exe
+/web/research/postflop-gpu-20261016/evidence/**/*.pdb
+/web/research/postflop-gpu-20261016/evidence/**/*.o
+/web/research/postflop-gpu-20261016/evidence/**/*.cubin
+/web/research/postflop-gpu-20261016/evidence/**/*.u32le
+/web/research/postflop-gpu-20261016/evidence/**/*.rowflags
+/web/research/postflop-gpu-20261016/evidence/**/*.i32
+/web/research/postflop-gpu-20261016/evidence/**/*.u64
+/research/postflop-gpu-20261016/artifacts/**/*.bin
+/research/postflop-gpu-20261016/artifacts/**/*.raw
+/research/postflop-gpu-20261016/artifacts/**/*.save
+/research/postflop-gpu-20261016/artifacts/**/*.exe
+/research/postflop-gpu-20261016/artifacts/**/*.pdb
+/research/postflop-gpu-20261016/artifacts/**/*.o
+/research/postflop-gpu-20261016/artifacts/**/*.cubin
+
+# Value-net training data written by solve-cli datagen (uploaded, not committed).
+/datagen_out/
+/datagen_dataset/
+/datagen_gonogo/
+/datagen_leafcheck/
+/datagen_leafcheck_*/
+# Leaf-net harness data, price cache, snapshots and runs (tools/leafnet).
+/leafnet_work/

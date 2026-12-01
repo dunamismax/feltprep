@@ -1,0 +1,428 @@
+# AGENTS.md — working with GTOpen as a coding/analysis agent
+
+GTOpen is a from-scratch NLHE solver: Rust workspace (`crates/solver` = CFR
+engine + multiway Preflop Lab; `crates/server` = HTTP API that also serves the
+`web/` UI). Read `README.md` for the architecture; this file is the agent
+quickstart. Recent study outputs and a findings summary live in
+`C:\Storage\dev\coinpoker\gtopen-studies\` (Windows) — read `FINDINGS.md` there
+before redoing analysis that already exists.
+
+## Current workspace (user cleanup, 2026-10-30)
+
+- Keep one working checkout at `X:\Dev\GTOpen` and one local research data folder
+  at `X:\Dev\GTOpen-research`. The running app uses the main checkout.
+- Useful source, benchmark tools, the dashboard and bounded reports belong in Git.
+  Raw dumps, saved research fixtures, build outputs and preserved checkout files
+  stay in the research data folder. Do not upload raw dumps or commit runtime caches.
+- The previous `GTOpen-fix` and `GTOpen-gpu-research-20261016` checkouts were
+  preserved on GitHub before retirement. The unfinished adaptive-HERO changes
+  are archived at `archive/unfinished-hero-fix-20261030`; they are not an accepted
+  application fix. The active local and GitHub branch is `master`.
+- Read `research/postflop-gpu-20261016/workspace-layout.json` before continuing
+  GPU research. Historical inputs, hashes and absolute paths remain immutable.
+  Do not rewrite frozen custody records to make an old run appear current.
+- New bulk output goes to X:. Keep the old S: archive read-only and do not
+  access the retired T: drive. These current rules supersede the historical
+  storage and old desktop-path notes below. Research is stopped after E127;
+  workspace cleanup does not resume experiments or change the accepted E080 solver.
+
+## Build / run / test
+
+```bash
+cargo build --release -p server --features gpu   # the desktop: native Windows + CUDA (see README "Windows")
+GTOpen.cmd                                       # Windows launcher: builds, puts nvrtc on PATH, serves :3737, opens the browser
+cargo test --release -p solver                   # full suite; keep green
+cargo test --release --features gpu --test gpu --test preflop_gpu -- --test-threads=1   # GPU equivalence suites
+cargo test --release --features gpu -p solver --lib multiway -- --ignored --test-threads=1   # three-player GPU tests (ignored without a card)
+```
+
+- Home desktop (2026-09): Windows 11, Ryzen 5950X (16 solver threads), 128 GB,
+  RTX 3090 (24 GB). Repo at `T:\Dev\GTOpen`; nvrtc DLLs in `.cuda-nvrtc/`
+  (pip wheel, gitignored). Everything runs on the GPU: postflop solves,
+  reports, the Preflop Lab with calibrated realization, profiles/locks/hero.
+  Current performance: `research/autoresearch/gpu-pass.md`. On the measured
+  RTX 3090 cases, preflop 6/8 uses 503/1309 MB and compressed postflop
+  rainbow/two-tone uses 5906/3624 MB. These are workload-specific device
+  allocations; UI VRAM is a conservative estimate and the final plan may be
+  smaller. Actual fit is checked at solve time; oversized or unavailable
+  CUDA falls back to CPU and reports retain the chosen engine.
+- Laptop notes (kept for the road): WSL server reachable at
+  `http://localhost:3737` via `wsl -d Ubuntu-22.04 -- bash -lc "cd ~/dev/gtopen && ./target/release/gto-server"`;
+  8 threads, ~0.4–1.5 it/s on 0.5–1.5M-node preflop trees; set
+  `PREFLOP_MAX_ARENA_MB=2600` for batch studies (the dynamic cap never
+  rebounds after a big session is freed; known issue).
+- Only ONE preflop session lives at a time; building a new spot replaces it.
+  Free a large session by building a tiny spot first, or restart the server.
+- Desktop maintenance authorization (user, 2026-09-08): perform routine local
+  rebuilds, server starts/restarts and session restoration without asking again.
+  Preserve current work: wait for active solves, save both sessions, verify the
+  target process and check restored results. This does not authorize bypassing
+  tool/system restrictions; report a continuing block if no permitted route exists.
+- The laptop had a cron autosyncing this repo to GitHub every 30 min; the
+  desktop pushes by hand (SSH remote). If both machines are live, make sure
+  the cron is off or it will fight the desktop's pushes.
+
+## Versions and the change log
+
+The newest entry of `CHANGELOG.md` (repo root) IS the app's version and release
+date. Nothing else holds a version number: the server reads the file on each
+page load (GET `/api/version`, `crates/server/src/version.rs`) and the header
+shows it as a link to the change log (`web/js/version.js`).
+
+Every pull request that changes what a user of the app sees or gets (the web
+UI, the server, solver results or speed, a shipped net) adds an entry at the
+top of `CHANGELOG.md`, above the previous one:
+
+```markdown
+## 1.0.1 - 2026-11-19
+
+- One plain line per change, written for a poker player, not a developer.
+```
+
+- The heading format is exact: `## X.Y.Z - YYYY-MM-DD` (plain hyphen, today's date).
+- Which number goes up: the last for fixes and small tweaks, the middle for a
+  new feature (last back to 0), the first only when Pan says so.
+- If master gained an entry while your branch was open, merge master and take
+  the next number; keep both entries, newest on top.
+- No entry for research tools, the data generator, tests or docs alone.
+- The page and the change log are read from disk, so a `git pull` alone
+  updates them, while the server keeps running old code until it is rebuilt
+  and restarted (`GTOpen.cmd` reopens a running server without rebuilding).
+  When the page starts to need something new from the server (a reply field,
+  an endpoint), raise `SERVER_LEVEL` (`crates/server/src/version.rs`) and
+  `NEEDS_SERVER_LEVEL` (`web/js/version.js`) together: the header then shows
+  "restart GTOpen" to anyone whose running server is older. New page code must
+  also cope with a reply from an older server (a missing field is not a crash).
+- Checks: `cargo test -p server version` and `node tools/test_version.mjs`
+  (a heading that does not parse would leave the app on the old version).
+
+## Preflop Lab HTTP API (the analysis workhorse)
+
+All POST bodies/responses are JSON. Request bodies reject unknown keys with
+a 422 (a misspelled field used to be silently defaulted into a different
+game). Config shape (see `PreflopConfig` in
+`crates/solver/src/preflop/mod.rs`):
+
+```json
+{"positions":["UTG","HJ","CO","BTN","SB","BB"],"stack":100.0,
+ "posts":[0,0,0,0,0.5,1.0],"ante":0.0,"limp":true,
+ "open_raises":[2.5],"raise_mults":[3.0],"max_raises":4,"add_allin":false,
+ "rake_pct":5.0,"rake_cap":10.0,"no_flop_no_drop":true,
+ "realization":"calibrated","call_only_seats":[],
+ "open_raises_by_seat":null,"raise_mults_by_seat":null}
+```
+
+- The Preflop Lab form takes every amount in bb, the blinds too (small blind
+  0.4 and big blind 1 for $2/$5). Saved scenarios from before 2026-11-16 hold
+  the stakes in `smallBlind` / `bigBlind` (2 and 5); only their ratio is used,
+  so both convert to the same `posts`. API config remains normalized. Old saves retain their
+  original posts. Call action `to` remains the total, while UI labels show
+  the incremental call/completion, excluding antes. Every UI size is in bb:
+  a raise shows its total ("3-bet 11 bb") with the multiple of the raise
+  it faces as a note in brackets ("2.75x", or "3x + callers" when
+  `caller_extra` added the callers' money); `web/js/preflop_actions.js`,
+  `node tools/test_preflop_actions.mjs`.
+- Seat names come from the page (`positionsFor` in `web/js/seat_names.js`,
+  `node tools/test_seat_names.mjs`); the engine treats them as plain labels.
+  The seat before HJ is `LJ` (UTG when it is the first seat). Up to 1.14.3 it
+  was `MP` at 7 and 8 players, and older saves, sessions and scenarios still
+  say so: the page reads them as LJ on arrival (`readSeatView`,
+  `readSeatGame`, `readSeatScenario`, hooked in `web/js/api.js`), nothing on
+  disk changes. Nine players keep MP (the seat before LJ). The straddling
+  seat shows as "UTG (str)" in the Preflop Lab's results and in Browse's
+  preflop boxes (`straddleLabel`); that is display only, because the page
+  tells seats apart by name.
+- `max_raises` counts ALL raises (open=1 … 5-bet=4). Re-raise TO = to_call ×
+  mult, min-raise clamped; sizes ≥ `allin_threshold` of the stack become
+  jams (API default 0.85). The form sets it with "Jam if a raise commits
+  over [30] % of stack": 30 for new games and the built-in scenarios, sent a
+  hair above (0.300000001) so a raise to exactly 30% stays a raise; empty
+  sends 1 (off); a scenario saved before the box existed keeps 85
+  (`web/js/preflop_jam.js`, `node tools/test_preflop_jam.mjs`).
+- The last raise `max_raises` allows can never be re-raised, the all-in
+  included, so it always sees a flop when called and a solve raises hands it
+  would otherwise call with. To study a raise, allow one more than it; with
+  the jam rule that extra raise is usually just an all-in. See "The raise
+  cap" in `docs/technical_reference.md`.
+- Per-seat overrides: `open_raises_by_seat`/`raise_mults_by_seat` (len-6 lists
+  of lists; empty inner list = use global). Lets one seat explore a size menu
+  while others stay pinned. `call_only_seats` bans raising for listed seats.
+- `realization`: new UI scenarios use "leafnet" with `leaf_net: "v4"`
+  ("learned flop values", on by default since 2026-11): the balanced model
+  plus a net's correction at heads-up flop leaves, trained on exact flop
+  solves. Unticked, and always with ICM payouts, they use "balanced"
+  (relative class priors, pot-conserving HU shares, explicit configured
+  rake, charged once on the pot at the flop). Neither is a newly trained
+  rake-free model. "calibrated" retains embedded training rake;
+  "static" (the API omission default) and "raw" retain legacy behavior.
+  See `docs/preflop_balanced_model.md`. Optional `fourbet_mults` and
+  `fourbet_mults_by_seat` split later raises from the 3-bet menu; omission
+  retains the original all-round multiplier inheritance. These features
+  save as v4, which older binaries refuse.
+- Sizes that follow the action (all off unless set; the UI's built-in
+  scenarios turn them on): `limper_extra` (bb added to every open per limper
+  already in), `caller_extra` (1 = a re-raise adds what the callers of the
+  raise it faces put in: 3x an open of 3 over two callers is 9 + 3 + 3),
+  `raise_mults_oop` / `fourbet_mults_oop` (multipliers for a seat that acts
+  before the raiser on the flop; a seat's own by-seat list still wins). The
+  number of sizes per spot is unchanged. Such games save as v7. See "Sizes
+  that follow the action" in `docs/preflop_balanced_model.md`; tests in
+  `crates/solver/tests/preflop_situational_sizing.rs` and
+  `node tools/test_preflop_sizing.mjs`.
+- Antes: `ante` is dead money from every seat, `bb_ante` (default 0) dead
+  money from the big blind alone (the form's "Paid by" choice). Both are paid
+  on top of the stack. Compare what seats BET with `ante_of(seat)` taken off,
+  never raw `invested`. A big blind ante saves as v8. See "Antes and the big
+  blind ante" in `docs/technical_reference.md`; tests in
+  `crates/solver/src/preflop/bb_ante_tests.rs` and
+  `node tools/test_preflop_ante.mjs`.
+- New games use `coupled_deck_v1` for 3+ live-player leaves: 1,024 deterministic
+  latent-strength samples (seed 90210), whole-pot shares net configured rake,
+  no positional realization multiplier. This is not a shared physical deal;
+  overlapping premium ranges still expose large card-removal errors. Do not
+  claim full multiway postflop solving or exact equity. Legacy saves retain
+  `legacy_product`; RE-SOLVE preserves that model. Build a fresh game to change
+  models. V2 saves require model metadata and are refused by old binaries.
+
+Endpoints (prefix `/api/preflop/`): `estimate` (tree size preflight), `spot`
+(build), `solve` `{"iterations":N}` (stops early when `gap_total` — the BR
+gaps summed over the seats still LEARNING; a frozen/ruled seat's gap is its
+bleed and never converges — drops below `target_gap`), `status`
+(state/iteration/per-seat `gaps`+`evs` in bb/hand/`hero`/`frozen`;
+`realization_note` is non-empty when "calibrated" could not load its fit and
+the HU game was priced with the static model; `multiway_equity_model` identifies
+the active continuation version), `session` (GET: the live game —
+config, seats, iteration, hero/frozen, state), `stop` (returns at once; the
+solve then ends with one last accuracy check, so `gaps` and
+`accuracy_iteration` belong to the strategies it leaves; until `state` leaves
+"running", `status` has `stopping: true` and, during that check, `phase:
+"final_check"`; a build or load over a running solve skips the check),
+`node` `{"path":[i,j,...]}` (action indices; returns actor, actions+freqs,
+`strategy` as na×169 action-major flat array, per-class reach), `generate`
+`{"seat":i,"stats":{...},"name":"..."}` (stat-driven profile from the CURRENT
+solved equilibrium — solve a baseline first; returns `profile` + `implied`
+readback), `table` `{"seats":[{"frozen":bool,"profile":obj|null}...]}` (rule
+seats; a table where all non-hero seats are ruled makes a plain solve = hero
+max-exploit; 409 while running), `hero`, `lock`/`unlock`, `save`/`load`/`saves`
+(named baselines — save solved baselines, reloading beats re-solving),
+`export` (send a HU flop node to the postflop solver).
+
+`HudStats` for `generate`: `vpip, pfr, threebet, fold_to_3bet, squeeze,
+fourbet?, flatten` (naiveté 0..1), `raise_size` ("min"/"max"), and measured
+overrides `cont_vs_raise?` / `cont_squeeze?` (use these — the VPIP-derived
+blend can't express sticky pools). Class order for 169-vectors: index
+`= hi*13+lo` for suited, `lo*13+hi` for offsuit, and `rank*14` for pairs; see
+`class_parts()` in `crates/solver/src/preflop/equity.rs`.
+
+Archetypes (GET `/api/preflop/archetypes`) include the built-in generated
+ones and the measured "Data · <type>" entries from `cache/archetypes.json`
+(seven preflop types × optional `· station` / `· folder` postflop
+modifiers; see `docs/player_types.md`). `HudStats` also takes the first-in
+rates `open_raise?` / `open_limp?` and the vs-limpers rates `iso_raise?` /
+`limp_behind?` (percent); blank falls back to PFR and VPIP − PFR, which
+over-limps regs. Range ORDER comes from `preflop/reference.rs` (a clean
+9-max reference solve: open / call / 3-bet propensity per class, regenerate
+with `cargo run --release -p solver --example reference_order`), blended
+toward raw card appeal by naiveté — never from the current solve.
+
+The player-model editor paints these ranges by hand ("The ranges this player
+plays"). Its brush is a mix: a percent each for call, raise and jam, the rest
+folds (checks where checking is free), and a click or drag gives every hand
+exactly that mix. A name (FOLD / CALL / RAISE / JAM) sets a brush that only
+does that; right-click copies a hand's mix into the brush. A `BucketPolicy`
+already stores `call` / `raise` / `jam` per class, so this is page-only
+(`web/js/preflop_brush.js`, `node tools/test_preflop_brush.mjs`).
+
+### Pre-solved GTO charts (Range Lab data)
+
+The Preflop Lab's "Ranges from" choice can walk ready-made charts instead of
+solving. The app calls them "Pre-solved GTO charts" everywhere a user reads
+(never "Range Lab", which nobody outside the project knows, and no longer
+"Canonical GTO charts"); the other choice reads "GTOpen's solver (Leafnet
+model)". The charts come from
+Pan's Range Lab trainer and code names keep `rangelab`
+(`web/js/rangelab_ref.js`, `crates/server/src/rangelab.rs`). The data
+is private and is NEVER committed (this repo is public): the
+server reads `data.js` / `cash-data.js` / crawl JSON from `cache/rangelab/`
+(gitignored) and `../Range Lab/` (`X:\Dev\Range Lab`), or the `;`-separated
+folders in `GTOPEN_RANGELAB_DIR`, and reloads when those files change.
+Endpoints: GET `/api/preflop/rangelab` (files, games, open sizes/stages with
+their depths), `rangelab/node {tag, variant, depth, path, extend?}` (the charts
+walked as a preflop tree, shaped like `/api/preflop/node`; seats without a
+chart fold when later charts assume it, `extend` follows those folds and
+returns the longer `path`) and `rangelab/export {…, rake_pct, rake_cap}` (a
+heads-up flop in the `/api/preflop/export` shape). A seat folded that way has
+`forced: true` in the history; the ribbon shows it as "no chart" / "Auto-fold"
+with a tooltip saying why. The app no longer shows a chart under a solved grid;
+the endpoints that served it remain for scripts: POST `rangelab/situations
+{tag, variant, depth}`, `rangelab/spot {id}` (actions, `strategy` na×169 in
+GTOpen class order, `ev_loss` in bb, `reach`) and `rangelab/match {tag,
+players, line:["F","R",…], stack, open_to?}` (same kind-only action history,
+then nearest open size and depth). Charts are
+8-max cash (10% live rake; straddle game), 9-max chip-EV and 8-max ICM
+tournaments, so they are a shape reference, not the same game as a GTOpen solve.
+
+## Postflop API (heads-up solver)
+
+`/api/spot` (build; refuses over-budget trees), `/api/solve`, `/api/status`,
+`/api/node` (per-hand strategy/EV/EQ; `valid` = blocker-adjusted opponent mass —
+weight range aggregates by reach×valid or EV_OOP+EV_IP≠pot), `/api/exploit`
+(best response), `/api/lock` (node locking; `lock_path_own: true` also keeps the
+locked player's own earlier decisions on the line as solved, `lock_path: true`
+keeps both players'), GET `/api/locks/list` (every lock with its path, player,
+actions and reach-weighted frequencies; the Browse tab's list of locks) and
+POST `/api/locks/clear` (one undoable edit), `/api/save`|`load`, `/api/runouts`,
+`/api/reports/*` (batch flop reports; `/api/reports/lines {name, line}` reads a
+finished report at any node — `a<i>` per action, `c` per any-card step). The
+web UI at :3737 drives all of it. `/api/stop` returns when the solve has ended;
+a stopped solve measures its exploitability once more, so `exploit_pct` and the
+last `history` point belong to the iteration it stopped at.
+
+Three-player postflop (`crates/server/src/multiway_api.rs`, solver in
+`crates/solver/src/multiway/`): `/api/mw/spot` takes `{board, ranges[3],
+starting_pot, stacks[3], sizes[3 streets]{bet, raise}, rake_pct, rake_cap,
+max_raises, allin_threshold (a percent), add_allin, seats[3]?, icm?}`;
+`/api/mw/solve` (adds `engine`: `auto|gpu|cpu`, `algorithm`), `stop`, `status`
+(echoes `spot_request`), `node {path}` and `exploit {path, exploiter}` in the
+heads-up reply shapes with three `players` (plus `put`, `live`, `ev_skipped`),
+`save|load {name}`, `saves`. No locks, runouts or reports. ONE postflop spot is
+loaded at a time: `/api/spot`, `/api/load`, `/api/mw/spot` and `/api/mw/load`
+each drop the other kind's session. Per-hand `eq` is showdown equity against
+both other ranges; EVs are pot-share, so the three range EVs sum to the pot
+without rake. On big trees EVs at root-street nodes are cut back (`ev_skipped`:
+`others` = actor only, `all` = none). The page (`web/js/api.js`) routes the
+same calls by which kind is loaded; the Players switch on Setup/Solve Postflop picks
+the kind to build (`node tools/test_three_players.mjs`).
+
+Player models after the flop (`PostflopStats`, `crates/solver/src/query.rs`;
+used only by Play as model, `/api/profile_locks`, and vs-villain reports):
+`cbet[3]`, `fold_to_bet[3]`, `raise_bet`, then `lead` (bets first into the
+player who made the last bet or raise and has not checked since) and `stab`
+(bets without the initiative once that player checked, this street or by
+checking the last one through, or when nobody raised), and `bet_pct`, the
+usual bet in percent of the pot: all bet and raise mass goes to the size on
+the menu nearest to it (a raise is measured against the pot after the call;
+a tie goes to the smaller size), and each hand first moves all its solved
+betting onto that size, so who bets follows the solve at any size. All three
+are optional: without them `donk` serves both rates and `bet_size`
+("min" / "max") picks the smallest or largest size, which is how every
+profile saved before 2026-11-29 keeps playing until it is edited. The
+built-in types carry all three (judgment, not measured); the "Data ·" types
+do not. Page logic: `web/js/postflop_context.js`,
+`node tools/test_postflop_context.mjs`; solver tests in
+`crates/solver/tests/postflop_profile.rs`.
+
+Position names of a two-player spot (BB, BTN; `web/js/positions.js`,
+`node tools/test_positions.mjs`): `/api/spot` takes an optional
+`positions: [first to act, last to act]`. They are labels only, never part of
+the tree or the page's spot fingerprint. The server keeps them on the
+session's `spot_request` (echoed by `/api/status`), `POST /api/spot/positions
+{positions}` renames the loaded spot without a rebuild, and `/api/save` writes
+them to the save header (`Solver::positions`; older saves load without). The
+page fills them from a Preflop Lab export or the two SETUP boxes, and Browse
+(`posLabel`) falls back to OOP / IP for a player with no name.
+
+Hover tips on the hand grids (the Browse combo popup `#hand-pop` and the
+Preflop Lab cell tip) are placed by `web/js/tip_place.js`
+(`node tools/test_tip_place.mjs`): inside the grid's own panel, so never over
+the panel beside it; never on the hovered hand; on a side that covers no hand
+of the range when there is one (`.cell.empty` is free space), else on the
+usual side (Browse right, Lab below) unless another covers two hands less.
+
+Text on the hand grids (`.cell .tag` the name, `.cell .sub` the number) is
+plain black or plain white, no outline and no shadow (the user's choice,
+2026-11-29): `web/js/cell_text.js` (`node tools/test_cell_text.mjs`) picks the
+one that reads better on what the cell shows behind that piece of text, and
+splits the letters only where no single colour reads (half on a bright bar,
+half on the dark cell). It reads the `.bars` / `.fill` inline styles the grid
+code wrote, so a grid only calls `paintGridText(grid)` after painting (or
+`paintCellText(cell)`); a new way of filling a cell must stay readable from
+those inline sizes and colours. The EV / EQ combo tiles use `textOn(colour)`.
+
+Tablets and unfolded foldable phones get the desktop page, not the
+narrow-window one (the user's wish, 2026-12-01): `web/js/viewport.js`
+(`node tools/test_viewport.mjs`), a plain script in `<head>`, sets the
+viewport tag to `width=1640` when the screen's short side is 600 CSS pixels
+or more and the screen is narrower than that, so the browser lays the desktop
+page out and shrinks it to fit. 1640 sits above the widest narrow-window rule
+in `app.css` (1600px); a wider rule needs that number raised, and the test
+says so. Normal phones keep `width=device-width`; desktop browsers ignore the
+tag. When the screen changes under an open page (the phone is unfolded), the
+tag names the fitting scale once so the browser zooms out to the whole page.
+
+Size sweeps ("dynamic sizing", `crates/server/src/sweep.rs`,
+`crates/solver/src/size_sweep.rs`): `/api/reports/run` with
+`"sweep": {"player": 0|1, "sizes": [25,33,50,75,125], "target": 0.15,
+"refine": 3, "max_iterations": 1000, "keep_variants": true}` solves one
+single-size tree per candidate size of that player's FIRST bet on the root
+street (IP's = the bet after a check), everything else keeps the Setup menu.
+Best = highest root EV for that player; up to `refine` golden-section solves
+(log-size, 0.5% steps) between the best grid size's neighbours; sizes TIE when
+the EV gap is within the two solves' summed exploitability. The sweep file has
+`"kind": "sweep"`, per-board `points` + `verdict` (`best`, `ties`, `band`,
+`edge` = best grid size is the smallest/largest, no refinement) and a
+`summary` (EV lost by always using each grid size). `keep_variants` also writes
+`<name> size <label>` ordinary reports (`sweep_parent` set); deleting the
+sweep deletes them. `"boards": [...]` replaces the canonical flop subset (any
+report; Browse uses it for one board). A villain lock works (`villain.player`
+must not be the swept player): the hero re-adapts on every size.
+
+Browse's "find best size" box (`initBrowseBestSize` in `web/js/best_size.js`)
+shows a thin progress bar while its one-board sweep runs. `/api/reports/status`
+only says which solve is running (`step`: "size 50% (3/5)", then "refine 62%
+(1/3)") and its `seconds` moves only when a solve starts, so the page works the
+bar and the minutes out itself (`sweepProgress`,
+`node tools/test_best_size_progress.mjs`): finished solves out of sizes +
+`refine`, plus the clock inside the running solve. No refinement runs when the
+best size is at an edge, so the result can show with the bar near 60%. The box
+and the sweep's Reports view name the players by seat (BB, BTN) when the
+sweep's saved `spot.positions` has them, else OOP / IP; the saved name ends in
+the bettor's name ("Find best size JsTh6d BB").
+
+## The standard study recipe (used for everything in gtopen-studies)
+
+1. Build the villain-realistic tree; solve a baseline (~400-500 iters); SAVE it.
+2. `generate` per-seat profiles from the baseline (use per-seat measured stats —
+   position-blind averages produce identical villains, a known trap).
+3. `table` to rule all non-hero seats → `solve` (≈best response, fast) →
+   read `status.evs[hero]` and walk `node` for ranges.
+4. Iterate hero seats; reload the saved baseline before regenerating profiles.
+
+Do not read strategy off a rare line. `node` returns `branch_probability` (how
+often the line comes up) and each `history` step's action frequencies. Behind a
+step taken under 0.1% of the time, or below a `branch_probability` of 1e-6, the
+ranges are not solved (two solves of one game differ by tens of points there);
+below 1e-4 they are rough. The UI marks these spots (`web/js/preflop_reach.js`,
+`node tools/test_preflop_reach.mjs`). To study such a line, rule the seat with
+a profile or lock that takes the action and solve again. The UI has no control
+for point locks, so its "How to study this line" steps (beside the title of a
+spot that is not solved; `web/js/preflop_study.js`, `node tools/test_preflop_study.mjs`)
+use a player model only: they name the editor tab, brush and stat for the
+step, and the user does them.
+
+Caveats to carry into any writeup: EVs vs frozen profiles are ceilings;
+calibrated HU realization is pessimistic on no-initiative flatting (call ranges
+are the soft numbers; folds and value-raises are robust); ordinary villain fold-vs-raise remains fixed per bucket/band. New app-generated
+profiles learn responses from 25% of stack, so keep HERO off for joint solves.
+Adaptive-seat gaps respect their fixed actions; fully fixed/frozen gaps remain
+bleed. Historical fully fixed results and old saves keep their original model.
+See `docs/preflop_modeling_fix.md`; the Data sample is online, not live casino.
+
+
+## Research storage
+
+- Research storage (user, 2026-10-03): keep at least 50 GiB
+  (53,687,091,200 bytes) free on T:. Prefer `S:\GTOpen-research` for new
+  bulk research output. Check actual free space and conservative peak output
+  reservations before admitting work; defer writes that would breach the T:
+  reserve. Keep useful research and verify full copies before retiring the T:
+  copies. Preserve frozen scientific inputs and record any relocation explicitly.
+
+
+- Research relocation (user, 2026-10-05): all remaining T:\GTOpen-research
+  data was checksum verified and relocated to S:\GTOpen-research. T:\GTOpen-research
+  is now a compatibility junction; keep bulk research physically on S. Inventory
+  S once, avoiding double counting through the T alias. Relocation identities
+  are recorded in S:\GTOpen-research\T-TO-S-RELOCATION-20261005.json; strict
+  frozen identity checks must handle them explicitly before future admission.
+  This storage-only request does not authorize resuming stopped research.

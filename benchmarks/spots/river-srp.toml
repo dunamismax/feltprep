@@ -1,0 +1,26 @@
+# Canonical benchmark spot: River Single-Raised Pot (SRP)
+#
+# Qs Jh 2h 8c 4d — realistic BTN vs BB river spot after flop and turn action
+# built a 14bb pot with 88bb effective behind. Multiple river sizings (33%, 75%,
+# all-in) plus 60% raise and all-in jam give a rich river game tree while staying
+# fast enough to converge past 0.1% of pot.
+board = "Qs Jh 2h 8c 4d"
+oop_range = "22+,A2s+,K4s+,Q5s+,J6s+,T6s+,96s+,86s+,75s+,65s,54s,A8o+,K9o+,QTo+,J9o+"
+ip_range = "22+,A2s+,K2s+,Q2s+,J2s+,T3s+,95s+,85s+,74s+,64s+,53s+,43s,A5o+,K8o+,Q9o+,J9o+,T9o,98o"
+effective_stack = 88.0
+starting_pot = 14.0
+allin_threshold = 67.0
+raise_cap = 3
+max_iterations = 2000
+target_exploitability = 0.05
+alpha = 1.5
+beta = 0.0
+gamma = 2.0
+
+[sizings.oop.river]
+bet = { percents = [33.0, 75.0], allin = true }
+raise = { percents = [60.0], allin = true }
+
+[sizings.ip.river]
+bet = { percents = [33.0, 75.0], allin = true }
+raise = { percents = [60.0], allin = true }

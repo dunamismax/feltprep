@@ -1,0 +1,28 @@
+# Canonical benchmark spot: Turn Single-Raised Pot (SRP)
+#
+# Based on `web-fixture.toml` (Qs Jh 2h 8c, 100bb SRP, top ~33% vs ~45% ranges).
+# Exercises 48 river runouts with realistic turn and river bet/raise sizings.
+board = "Qs Jh 2h 8c"
+oop_range = "22+,A2s+,K4s+,Q5s+,J6s+,T6s+,96s+,86s+,75s+,65s,54s,A8o+,K9o+,QTo+,J9o+"
+ip_range = "22+,A2s+,K2s+,Q2s+,J2s+,T3s+,95s+,85s+,74s+,64s+,53s+,43s,A5o+,K8o+,Q9o+,J9o+,T9o,98o"
+effective_stack = 97.5
+starting_pot = 5.5
+max_iterations = 1000
+target_exploitability = 0.1
+alpha = 1.5
+beta = 0.0
+gamma = 2.0
+
+[sizings.oop.turn]
+bet = { percents = [75.0], allin = false }
+
+[sizings.oop.river]
+bet = { percents = [75.0], allin = true }
+
+[sizings.ip.turn]
+bet = { percents = [75.0], allin = false }
+raise = { percents = [60.0], allin = false }
+
+[sizings.ip.river]
+bet = { percents = [75.0], allin = true }
+raise = { percents = [60.0], allin = false }

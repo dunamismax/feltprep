@@ -1,0 +1,5 @@
+# Pinned Rust toolchain matching sibling projects and ubuntu-vm builds.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

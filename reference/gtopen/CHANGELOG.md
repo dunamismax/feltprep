@@ -1,0 +1,401 @@
+# GTOpen change log
+
+What changed in GTOpen, newest first, in plain words. The version you are running shows at the right end of the app's top bar.
+
+## 1.15.1 - 2026-12-01
+
+- Postflop Reports, best size report: the boards in the **FLOPS** list now show each card in its suit's color (spades white, hearts red, diamonds blue, clubs green), the same colors as the SPOT line at the top. Before, every card was white.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.15.0 - 2026-12-01
+
+- Preflop Lab: **more straddle types**. The UTG straddle tick box is now a **Straddle** list: none, UTG, a double or triple straddle from UTG, the button with the small blind acting first (the Mississippi straddle), the button with UTG acting first, or another seat. It takes the same space in the scenario form as before.
+- The line under the list says who posts what, who acts first and the smallest legal open, for example "BTN posts 2 bb · SB acts first · BTN acts last · minimum open 4 bb". Click it to change who posts, who acts first, or each amount (for a double or triple that is not plain doubles, such as 2, 5).
+- In a double or triple straddle each one is at least double the one before, and the first straddler has to call, raise or fold like anyone else. The last straddler acts last and can check or raise. After the flop every seat acts in its usual place.
+- **Button · UTG acts first**: the button is passed over the first time round and acts after the big blind, and keeps that place for the whole preflop round. Card rooms that put the button back in its normal turn once somebody raises are not covered.
+- Every straddling seat reads "(str)" in the results, and the action ribbon starts with each straddle.
+- Games you could already set up, with or without a UTG straddle, are built and solved exactly as before, at the same speed. Your saved games and scenarios still load.
+- Worth knowing: the learned flop values were trained on pots as big as one straddle makes. A double straddle goes somewhat past that and a triple well past it, so read triple-straddle results as rough. The pre-solved charts cover only the 2 bb UTG straddle.
+- A game with one of the new straddles saves in a new format that an older GTOpen refuses to open.
+- Needs a restart of GTOpen after you update (it rebuilds itself). Until then the header shows "restart GTOpen".
+## 1.14.6 - 2026-12-01
+
+- Browse, Find best size: a **progress bar** now runs under the box while the sizes solve, and the minutes beside it count up all the time (before, they only moved when the next size started). The bar fills one share per size, with up to three extra solves between the best size's neighbours at the end. Those extra solves are skipped when the best size is the smallest or largest one you gave, so the result can appear while the bar is a little past half.
+- Find best size now names the players **by their seats** (BB, BTN) instead of OOP and IP, when the hand knows them: in "BB's bet here", in "EV of BB in % pot", in the saved report's name and in that report's page in Reports. A spot with no seat names still says OOP and IP.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.5 - 2026-12-01
+
+- On a tablet or an unfolded foldable phone (a Galaxy Z Fold, for one) GTOpen now shows **the same page as on a desktop**, shrunk to fit the screen: the top bar on one line and the side panels beside the hand grid, on every tab. Before, such a screen got the narrow-window page, with the tabs folded onto two lines and the panels pushed under a very large grid.
+- The text is small at that size. Pinch to zoom in on a part of the page, as on any web page.
+- A normal phone, a foldable's cover screen and every desktop browser show what they showed before.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.4 - 2026-12-01
+
+- Preflop Lab: in a game with a straddle, the straddling seat now reads **UTG (str)** in the action ribbon, in the line under it ("UTG (str) to act") and in the seat chips, so it is clear why that seat acts last. The preflop boxes at the left of Browse's action ribbon show it too.
+- The seat just before HJ is now called **LJ** instead of MP, at 7 and 8 players. With 6 players that seat is UTG and stays UTG. With 9 players nothing changes: LJ was already there and MP is the seat before it.
+- Games you saved earlier and your saved scenarios show LJ as well, and settings you typed for MP under "Sizes by seat" or "Stacks by seat" now sit under LJ. Nothing in the saved files changes.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.3 - 2026-11-29
+
+- Browse now **remembers the Preflop Lab hand** a spot came from. The preflop boxes at the left of the action ribbon and the **PLAY AS MODEL** button used to vanish after a page refresh, a GTOpen restart or loading a saved solve, and came back only when the flop was sent from the Preflop Lab again. Now they are there whenever the spot on screen is one you sent from the Preflop Lab.
+- A player model that was on before a page refresh still shows as its chip in LOCKS, with its name and the trust level, and still opens trust the read. Before, the refreshed page showed a chip without the model's name.
+- The page finds the hand among the last 20 flops sent with SEND TO POSTFLOP in this browser, by ranges, pot and stack. A spot whose ranges, pot or stack you changed in Setup is a different spot and gets no preflop boxes, as before.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.2 - 2026-11-29
+
+- Browse: the controls above the hand grid take one line in place of three, so the grid sits higher on the page.
+- The **LOCKS** list moved onto the HANDS OF line. Same chips as before: click one to go to that decision, × to remove it. With more locks than fit, they run onto a second line.
+- A player model that is on is now the first chip in LOCKS, for example "CO = Maniac Alt · trust 0%". It replaces the PLAY AS MODEL button while the model is on, and its × turns the model off. With the model off, the PLAY AS MODEL button is where it was.
+- **Trust the read** opens from that chip. Click the chip and the slider, SWEEP, the numbers and the sweep curve drop down over the grid, with the curve drawn larger. The box stays open while you re-solve or sweep. Close it with the chip, its × or Esc. Closed, it takes no room, and the chip still shows the trust level, or the sweep's progress.
+- While there are locks, the whole HANDS OF line stays in view when you scroll down, as the LOCKS list did.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.1 - 2026-11-29
+
+- Hand grids: the hand names and the numbers in the cells are now plain **black or white**, whichever is easier to read on the colour behind them. The dark outline round the letters is gone. In practice: white on the action colours and on the dark cell, black on the bright yellows and greens of EV and EQ.
+- Where a name or a number sits half on a bright bar and half on the dark cell, its letters change colour where the bar ends, so every part of it stays readable.
+- The combo tiles in the hover pop-up and under HANDS follow the same rule in EV and EQ: black letters on a bright tile, white on the others, no outline.
+- This goes for Browse (three players too), the Preflop Lab grid, the player editor's grid and the range editor.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.14.0 - 2026-11-29
+
+- Player models bet a real size after the flop. In the player editor, **usual bet, % of pot** replaces the old min / max choice: the model bets and raises with the nearest size on your menu. A maniac set to 75 now bets 75% of the pot and only shoves when all-in is the nearest size.
+- **Lead %** and **stab %** replace the single donk / stab number. Lead is betting first into the player who made the last bet or raise. Stab is betting once that player has checked, or when nobody raised.
+- With a usual bet set, the hands that bet are the ones the solve bets most at any size, not only at that one size.
+- The built-in types (Whale, Nit, Calling station, LAG, Maniac, TAG) have their own numbers for all three. They lead rarely and stab more often, and none of them always takes the largest size any more.
+- A model you saved before today plays exactly as it did until you edit it: its lead and stab boxes show the old single number, and the empty size box says "smallest" or "largest".
+- These numbers are used by **Play as model** in Browse and by vs-villain reports.
+- Needs a restart of GTOpen after you update (it rebuilds itself). Until then the header shows "restart GTOpen".
+
+## 1.13.3 - 2026-11-29
+
+- The tabs at the top have new names: **0 · Preflop Lab**, **1 · Setup/Solve Postflop**, **2 · Browse Postflop**, **3 · Postflop Reports**. The pages themselves are unchanged.
+- On windows narrower than 1600 pixels the tab names sit a little closer together, so the longer names still fit on one line.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.13.2 - 2026-11-29
+
+- Browse: the **Node locking** box under the action tiles now folds away, and it starts closed. Click its heading to open or close it. Your choice is remembered after a refresh.
+- Closed, the heading still tells you what matters: what is locked at this decision, "unlock this decision", Undo and Redo, and a small "picked" mark when hands are picked in the grid for the box.
+- The action tiles above it and Find best size below it are as before, always in view.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.13.1 - 2026-11-29
+
+- Postflop setup & solve, "All-in threshold %": a new setup now starts on **67** in place of 85. A bet or raise that puts in two thirds or more of the stack you had when the street began is offered as all-in. It is a common setting among solver users.
+- The page remembers the setup you built last, so a threshold you typed before stays as it is until you change it. Saved solves keep the value they were made with.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.13.0 - 2026-11-29
+
+- Player editor, "The ranges this player plays": two shortcuts for giving many hands their own mix. Painting itself works as before.
+- **Mouse wheel over a hand** shifts that hand 10% at a time, with no click. Up gives it more of the brush's biggest action, down gives it less. With a brush of two actions (say raise 90% and call 10%) the wheel trades those two, so a hand goes between raise and call. With a brush that does one thing (a click on RAISE) it trades with whatever else that hand does most. A share such as 37% lands on 40% or 30%. On a hand that has the keyboard focus, + and - do the same.
+- **Recent mixes**: under the brush, the mixes you painted last show as small swatches, up to eight. Click one to paint with that mix again. They are still there after a refresh.
+- Undo takes back a whole run of wheel turns on one hand in one step. While the wheel is scrolling the page it keeps scrolling when the chart comes under the pointer; move the pointer off the chart to scroll past it.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.12.0 - 2026-11-29
+
+- Player editor, "The ranges this player plays": two new small buttons beside undo and clear, **copy** and **paste**. Copy takes the chart on show. Open another tab (VS LIMPS, VS RAISE and so on) or another player and press paste: that chart becomes the copied one, ready to edit from there.
+- Every hand keeps how often it raises, goes all-in and calls. A call is a limp in UNOPENED and VS LIMPS. Where checking is free (a blind facing limps), the folding share checks. The raise size of the tab you paste into stays as it was.
+- Undo takes a paste back in one step, and the copied chart stays ready until you copy another one or reload the page. Paste does not show on a grid that cannot be painted.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.11.3 - 2026-11-29
+
+- Browse: the pop-up you get when you hover a hand in the grid now stays inside the grid. It never lies over the panels on the right (the action tiles, node locking, HANDS) any more.
+- The pop-up never covers the hand it is about. Where the hands beside it are outside the range, it sits over those, so nothing of the range is hidden. In a full part of the grid something has to be covered: there it stays on the right of the hand as before (on the left near the right edge), and moves only when another side hides clearly fewer hands.
+- Preflop Lab: the tooltip of a hand in the grid follows the same rule and stays inside the grid's panel.
+- Page only: update and refresh the page, no restart needed.
+
+## 1.11.2 - 2026-11-29
+
+- Browse grid: a hand you press for the lock box now gets its yellow box at once. Before, the hand pressed last had a thick green box instead, so of two picked hands one was yellow and one green.
+- No green box stays behind on the last hand pressed after you press it again to let it go, or after Esc. That leftover box was also thinner on its right and bottom sides.
+- The boxes in short: thin green is the hand under the pointer, yellow is a hand picked for the lock box, thick green is the hand pinned in HANDS when the grid shows the other player's hands. The thick green box also still follows the arrow keys.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.11.1 - 2026-11-29
+
+- Browse, FILTERS tab: while you point at a row (Flush, Top pair, a suit button and so on), the hands of that group now show only their matching combos in the grid. The colours and the number of a hand are for those combos alone, in STRAT, EV, EQ and EXPLOIT. Before, a hand such as AKs kept the colours of all its combos, so it could look mostly check while its flushes mostly bet. The other hands stay dimmed as before.
+- Clicking a row keeps the filter on and already showed the matching combos only. The row's tooltip now says so.
+- The dimming no longer stays on the grid after a click on a row.
+- Page only: update and refresh the page, no restart needed for this change.
+
+## 1.11.0 - 2026-11-29
+
+- Browse now names the two players by their positions (BB, BTN and so on) instead of OOP and IP: in the action ribbon, the "Hands of" switch and everywhere else a player is named.
+- A spot sent from the Preflop Lab knows its positions already. For a spot you set up by hand, Setup & Solve has two new boxes under Pot & stack, "OOP position" and "IP position". Type the names there at any time, also on a solve that is already done; nothing is rebuilt or solved again. Leave them empty and the players stay OOP and IP.
+- The positions now stay with the spot: they are still there after a page refresh, and a saved solve keeps them. Solves saved before this version have no positions yet: load one, type them in, and save it again.
+- Needs a restart of GTOpen after updating.
+
+## 1.10.3 - 2026-11-29
+
+- Browse: the pop-up on a hand and the HANDS tiles now show what the grid shows. In EQ each combo is a block in its equity colour with its equity. In EV each combo is in its EV colour with its EV, and for the player to act also what each action is worth. STRAT and EXPLOIT are as before.
+- Page only: update and refresh the page, no restart needed.
+
+## 1.10.2 - 2026-11-29
+
+- Three-player solves on the graphics card now also start on 20-series cards (RTX 2060 to 2080) when the ranges are wide. Before, such a solve stopped at once with "showdown kernel needs ... bytes of shared memory".
+- Needs a restart of GTOpen after updating.
+
+## 1.10.1 - 2026-11-25
+
+- Hand grids: the hand names and the numbers in the cells now have a dark edge round the letters, so they stay easy to read on bright green, yellow and orange cells. This covers every view in Browse (STRAT, EV, EQ, EXPLOIT), the Preflop Lab grid and the range editors.
+- Hands that are not in the range show in a slightly lighter grey.
+- Page only: update and refresh the page, no restart needed.
+
+## 1.10.0 - 2026-11-25
+
+- Three-player postflop spots now live on the Postflop Setup & Solve and Browse pages. The separate Beta 3-Way tab is gone.
+- Setup & Solve has a new switch at the top right: Players 2 or 3. On 2 the page is as it was. On 3 you get a third range tab with the seat names, one stack per player, a Max raises box, and one Bet row and one Raise row that all three players use. "Solve on" (Auto, GPU, CPU) and the algorithm sit under "Advanced" in step 05. Click a seat name beside a stack to rename it.
+- Three-player ranges are painted with the same editor as two-player ones, and the board picker and the progress chart work for them too.
+- Browse shows a three-player spot like any other: the line on top, HANDS OF with three names, STRAT and EV, the hand tiles, SUMMARY, FILTERS and BLOCKERS. New for three players: EQ (with the equity chart and one range card per player) and EXPLOIT, the best reply of one player to the other two as they play now.
+- Node locking, find best size, the runouts report and Reports are for two players only for now. On a three-player spot they stay in view, greyed, with a tooltip.
+- One list of saved solves holds both kinds; three-player ones are marked "3 players". Loading one fills in the form, seat names included for solves saved from now on.
+- Preflop Lab's SEND for a three-player flop lands on Setup & Solve with Players on 3.
+- Only one postflop spot is loaded at a time. Building or loading a three-player spot replaces a two-player one and the other way round, with the usual question about an unsaved solve.
+- Browse can be opened while a three-player solve runs on the CPU. Before, it waited for the solve to finish.
+- Rebuild and restart GTOpen for this one, then refresh the page.
+
+## 1.9.1 - 2026-11-25
+
+- Preflop Lab: the two "Ranges from" choices have clearer names. "GTOpen's solver (Leafnet model)" solves your exact game, with the Leafnet model supplying the flop values. "Pre-solved GTO charts" are the ready-made charts for a few standard games.
+- "Pre-solved GTO charts" replaces "Canonical GTO charts" everywhere in the app.
+- Update and refresh the page. Two notes that come from the program itself show the new name after a rebuild and restart.
+
+## 1.9.0 - 2026-11-25
+
+- Player models: the brush in "The ranges this player plays" can now mix actions. CALL, RAISE and JAM each have their own percent box, so a hand can call 60% and raise 40%. Whatever is left folds. Clicking a name still gives a brush that only does that.
+- Right-click a hand to copy its mix into the brush. Undo now takes back a whole drag at once. The colour key under the grid shows what the grid adds up to.
+- Page only: update and refresh the page, no restart needed.
+
+## 1.8.0 - 2026-11-25
+
+- Preflop Lab: new games use a new set of learned flop values (leaf net v4). It was trained to value the hands just outside a range properly. Older nets priced those hands too low, which kept some of them out of calling ranges. On six test games the net never saw, that error is about half what it was, and the hands a range does play are valued as accurately as before.
+- What changes in solves: the big blind defends a little more against opens, and openers call 3-bets a little more (14% against 12% in a six-max test game; the canonical GTO charts say 19%). Calls from the seats between the opener and the button are still well under the charts.
+- Two known costs. Against a small 3-bet from the blinds the opener can call a few points too often (29% in one test spot, where exact flop solves support about 23 to 26%). And in a game without rake the small blind limps more than it should (about 56%, where a reference solution has 49%). Solves also need about a quarter more iterations to settle.
+- Games you solved before keep the values they were solved with. Rebuild and restart GTOpen to get the new net.
+
+## 1.7.1 - 2026-11-22
+
+- Preflop: two players holding the same hand class now split all-in equity exactly equally, including when an older cached table is loaded. Other matchups keep their existing estimates. Rebuild and restart to use the correction.
+
+## 1.7.0 - 2026-11-19
+
+- Preflop Lab: the raise settings now sit together. Max raises, "All-in as a raise size" (the old "all-in option", unchanged) and a new box: "Jam if a raise commits over 30 % of stack".
+- The new box turns any raise that would put in more than that share of the stack into an all-in. It used to be fixed at 85%. New games and the built-in scenarios use 30; leave it empty to switch it off. Scenarios you saved before keep 85 until you change it.
+- Why it matters: the last raise that Max raises allows can never be re-raised, so solves used it for hands that should just call. In an 8-max test game with max raises 3 the opener called 3-bets 4% of the time; with one more raise allowed, as an all-in, 11% (the canonical GTO charts say 18%). To study 4-bets, set Max raises to 4. With the 30% rule that extra raise is an all-in, which keeps the game from growing as much as it used to. How much it grows depends on your sizes: 6% in the built-in 8-max $2/5 scenario, about five times in a test game where a 4-bet to 36 bb stays a normal raise.
+- Page only: update and refresh the page, no restart needed.
+
+## 1.6.3 - 2026-11-19
+
+- Preflop Lab: new solves call raises more often, mostly from the big blind. Since blockers were added, the learned flop values were read slightly wrong, which made calling look worse than it is. In an 8-max test game a UTG open is now called 4.0% of the time instead of 2.5% (the canonical GTO chart says 7.1%), and the big blind's reply to a button open is close to the chart.
+- Calls from the seats between the opener and the button are still well under the charts. That is a separate piece of work.
+- Games you solved before keep their ranges. Solve them again to get the fix.
+
+## 1.6.2 - 2026-11-19
+
+- Postflop: after you load a saved solve and then refresh the page, the setup form still shows that solve's spot. It used to fall back to the last tree you built, so the page said "SETUP changed" and offered REBUILD & SOLVE for a solve you had not touched.
+- While a tree is building, SOLVE is dimmed and keeps its wording, and the speed readout is cleared for a tree that has not been solved yet.
+
+## 1.6.1 - 2026-11-19
+
+- Beta 3-Way: the hand detail beside the grid shows again. The grid had grown across the whole panel and covered it. Hover a hand to see each combo's play and EV on the right.
+
+## 1.6.0 - 2026-11-19
+
+- The Solve page is now part of the Setup page. The tab is called "01 · Postflop Setup & Solve": set the spot up in steps 01 to 04, then build and solve it in step 05 on the same page, with the progress numbers, the chart and your saved solves beside it. On a wide window everything fits on one screen.
+- SOLVE builds the tree for you, so BUILD TREE is now optional. STOP takes SOLVE's place while a solve runs, as in the Preflop Lab. A new BROWSE button under them opens the tree as soon as it is built.
+- The amber "SETUP changed" bar across the top of the page is gone. The line under the buttons says it instead, BUILD TREE turns amber, and hovering the line explains it.
+- The other tabs are renumbered: 02 · Browse and 03 · Reports. The 3-way tab is now called "Beta 3-Way" and stays last.
+- Nothing was removed. The RE-SOLVE and STOP buttons in the top bar work as before, from any page.
+
+## 1.5.4 - 2026-11-19
+
+- The Browse tab now says, right at the grid, when what it shows is older than your locks. After a lock change an amber line above the grid reads OLD SOLVE and names the two ways on: RE-SOLVE to solve with the locks, or EXPLOIT to see the best reply at once. The action tiles carry the same OLD SOLVE tag, and both buttons turn amber until you use one. It used to be a small note at the far end of the LOCKS row.
+- The two buttons that lock a player to a saved player model now sit under the caption PLAY AS MODEL and read "BB = My Response". They lock every decision of that player after the flop, which is separate from the lock box (one decision). Nothing is locked until you press one, and a model that is on shows in LOCKS.
+
+## 1.5.3 - 2026-11-19
+
+- The "learned flop values" tick box is gone from the Preflop Lab. Every new cash game uses learned flop values, and games with tournament payouts use the simpler estimate, as before.
+- The small tag under 4 · MODEL still says which one a game used. Hover it to read what the leaf net is and where the simpler estimate applies.
+- A cash game you saved with the box unticked loads as it was solved, and RE-SOLVE continues it. BUILD GAME starts a new game with learned flop values.
+
+## 1.5.2 - 2026-11-19
+
+- The logo in the top left has room to breathe: the bottom of the "p" in "GTOpen" no longer drops into "open-source solver" under it.
+
+## 1.5.1 - 2026-11-19
+
+- Tournament payouts are now a tick box in the Preflop Lab's scenario form, right under the rake boxes, so you can see and switch them without opening anything. Ticking it shows one more choice: the stage of the tournament.
+- The rest (players at other tables, their stack, stack-off rate, your own payout list and the prize-pool read-out) sits under "Advanced tournament settings", closed until you open it. Nothing was removed. Choosing the Custom stage opens it for you.
+- With tournament payouts on, the two rake boxes are greyed out at 0 and their tooltip says why: a tournament game has no rake. The cramped "ICM · 0" labels are gone. Your own rake numbers come back when you turn tournament payouts off.
+- The explanation of tournament payouts moved into a small "?" beside the tick box.
+- The Setup and 3-Way tabs got the same tick box and greyed rake boxes.
+
+## 1.5.0 - 2026-11-19
+
+- Preflop Lab has a big blind ante. A new "Paid by" choice beside the Ante box says who pays it: each seat, as before, or the big blind for the whole table, as in most tournaments.
+- The ante is paid on top of the stack either way, so every seat still plays the stack you set. To make the big blind shorter by its ante, give it its own stack under Stacks by seat.
+- A 1 bb ante from the big blind makes the same pot over the same stacks as 0.125 bb from each of 8 seats, so the ranges come out close to the same. The results per seat differ, because the big blind paid for everyone.
+- Scenarios and games you saved are unchanged: their ante is still paid by each seat.
+- Close GTOpen and start it again after updating. Until then the header shows "restart GTOpen" and a game with a big blind ante will not build.
+
+## 1.4.3 - 2026-11-19
+
+- The BEST REPLY button is gone from the list of locks in the Browse tab. It did the same as EXPLOIT: pick whose hands to show under HANDS OF, then press EXPLOIT.
+
+## 1.4.2 - 2026-11-19
+
+- The small hand tiles in the Browse tab (HANDS, lower right) now say how often each action is taken. Each action has its own row: name, "how often" in bold, then EV, with the two column names right above the numbers.
+- The popup that shows when you hover a hand in the grid has the same two columns, and it is now as wide as it needs to be, so a raise no longer gets its name cut off.
+- A tile grows when a spot has many actions, so no row is hidden.
+
+## 1.4.1 - 2026-11-19
+
+- The three ways to shift a whole range in the Browse lock box are called Scale, Least EV loss and Least exploitable again. Hover one to read what it does in plain words.
+
+## 1.4.0 - 2026-11-19
+
+- Node locking in the Browse tab is reworked to take a few clicks. Nothing it could do before is gone.
+- One lock box. Click the hands you want in the grid (drag to pick several), type how often they take each action, and press LOCK. With no hand picked, the lock is for the whole range. What you typed stays when you change anything else in the box, and "always" sets an action to 100%. The three ways to shift a whole range now read "every hand a little", "the cheapest hands" and "hardest to punish".
+- Lock by hand group or by suit: set FILTERS (top pair, flush draws, one suit) and choose "the hands your filters show".
+- A list of locks sits above the grid. Each says who, where and what ("BTN · after Check · 9 hands set · 59% Check, 41% All-in"). Click one to go there, the x removes it, and "clear all" removes them all (Undo brings them back). After a lock, the list offers the two next steps: BEST REPLY shows at once how the other player should answer, and RE-SOLVE lets both players adjust.
+- EXPLOIT shows every hand in the player's range, also the hands the solve rarely takes down this line (they are faded). The small hand tiles show the best reply too, with what each action is worth. When it is the other player's turn the grid says so, and hands with nothing to gain are grey, not red.
+- Each action tile has an arrow that follows that action. A click on the rest of the tile still only filters the grid.
+- Fixed: on a spot with tournament payouts the app always said Setup had changed and offered only REBUILD & SOLVE, which threw the locks away. It now offers RE-SOLVE and keeps them. Building a new tree also says how many locks it would throw away.
+- Changed: "keep earlier decisions as solved" now holds only the locked player's own earlier decisions on the line, so the other player stays free to answer the lock. It used to hold both players'.
+- Close GTOpen and start it again after updating. Until then the header shows "restart GTOpen", the list of locks has no click-to-go or remove buttons, and "keep earlier decisions" works the old way.
+
+## 1.3.1 - 2026-11-18
+
+- Preflop Lab now shows every size in bb. Raises used to read as multiples ("3-bet 2.75x") beside calls in bb ("Call 3 bb"). A raise now shows the total it goes to, and a re-raise adds its multiple in brackets: "Raise 4 bb", "3-bet 11 bb (2.75x)", "Call 3 bb". A call still shows what you add.
+- When a re-raise adds the callers' money, the brackets say so: "3-bet 15 bb (3x + callers)".
+- The same wording is used in the action strip, the spot title, the colour key under the grid and the hand tooltips.
+
+## 1.3.0 - 2026-11-18
+
+- Bigger Preflop Lab games can solve on the GPU. A game too big for the GPU all at once used to go to the CPU. Now the GPU takes it a part at a time ("large-game mode"), which needs roughly 40% less GPU memory, so games up to about 1.7 times as big fit. The answer is the same.
+- Tested on an RTX 5090: an 8-max 150bb game with two open sizes, limps and the all-in option took about 7 minutes a step on the CPU and now takes about 7 seconds on the GPU.
+- Games that already fit the GPU solve exactly as before, at the same speed. Large-game mode is used only when the normal solve has no room, and the "Solves on" line says when it is.
+- Not covered yet, so these still go to the CPU when too big: tournament payouts, the trust dial, unequal stacks and the exact 3-way table.
+
+## 1.2.0 - 2026-11-18
+
+- Preflop Lab can size raises the way players do. Three new settings sit beside the sizes they change: an extra amount per limper when raising over limps, a tick box that adds the callers' money to a 3-bet or 4-bet (3 times an open of 3 is 9, and over two callers it becomes 15), and separate 3-bet and 4-bet sizes out of position. Out of position means acting before the raiser on the flop.
+- The built-in scenarios use these sizes: 1 bb more per limper, callers' money added, and 3-bets of 3 times the raise in position and 4 times out of position. The three 8-max scenarios had two 3-bet sizes to choose from and now have one for each position, which makes them about a third to a half smaller.
+- Scenarios and games you saved are unchanged: the new settings stay off in them until you fill them in. The game does not get bigger when you turn them on, because each spot keeps the same number of raise sizes.
+- "Sizes by position" is now called "Sizes by seat", so that "position" only means in or out of position.
+- The bigger squeezes make some flop pots larger than the leaf net was trained on. It values them the same as the same spot in smaller chips (checked: its values move about 0.2% of the pot), so the learned flop values hold there too.
+- Close GTOpen and start it again after updating: until then the header shows "restart GTOpen" and the new sizes cannot be built.
+
+## 1.1.5 - 2026-11-18
+
+- STOP answers at once. The button turns to "STOPPING…" and the progress line says "stopping" from the click until the solve has really ended, in the Preflop Lab and in the postflop Solve tab. Before, nothing changed for a few seconds and the click looked lost.
+- A stopped Preflop Lab solve says how accurate it is. It ends with one last accuracy check, so the line under SOLVE reads "stopped · iter 110" and "gap 0.5712 → 0.0050": the gap of the strategy on screen, next to the target. Before, a stopped solve showed no gap at all.
+- That last check is why STOP takes a few seconds on a big game. The progress line says "checking final accuracy…" while it runs. Pressing STOP during an accuracy check no longer throws that check away and repeats the work.
+- A stopped postflop solve also measures its accuracy once more, so the exploitability it shows belongs to the iteration it stopped at, not to an earlier check.
+
+## 1.1.4 - 2026-11-18
+
+- The "?" beside the Preflop Lab title now names the leaf net: a neural net trained on real flop solves that values each hand on a two-player flop. It also says that other pots, and games without learned flop values, use a simpler estimate.
+- Sizes by position explains itself. Each empty box shows in grey the main size that seat will use, a line on top says what to type (for example 4 or 4,6), and each column heading has a tooltip.
+
+## 1.1.3 - 2026-11-18
+
+- Preflop Lab's memory lines say "GPU" and "CPU" plainly, and "GPU memory" for what the game needs on the card. The last line now says what a solve uses: a GPU solve uses both the RAM and the GPU memory, a CPU solve uses the RAM only.
+
+## 1.1.2 - 2026-11-18
+
+- Preflop Lab's memory lines are clearer. RAM and the graphics card each get their own line, with what the game needs and what is there: "RAM: needs about 18.8 GB, fits" and "Graphics card: needs 31.5 GB, has 31.4 GB, too big". Before, "18.8 GB of RAM fits" sat next to "too big for the graphics card" and read like a contradiction.
+- The "?" beside those lines now says why a game needs more memory on the graphics card than in RAM.
+- The "Show early strategy previews" checkbox under SOLVE is gone. Previews are always on; the gold line above the hand grid already says when you are looking at one.
+
+## 1.1.1 - 2026-11-18
+
+- Preflop Lab's tooltips and help text are shorter and in plain words, and the ones that had gone out of date are fixed. The "?" beside the panel title now says what the screen does in three sentences, and the title reads "Preflop game · 2 to 9 players".
+- The help no longer says only two-player flops can be sent to the postflop solver. Three-player flops can be sent too, and the SEND box now says so.
+- The small labels under MODEL say "learned flop values", "3+ players · estimate" and "blockers" instead of internal names.
+- Tournament payouts: an empty stack-off rate showed "off" but used 0.4. It now shows 0.4.
+
+## 1.1.0 - 2026-11-18
+
+- Preflop Lab: a spot that is not solved now has a **How to study this line** button beside its title. It lists the steps for that exact action: which player type to give the seat, where to check or change its hands, and to solve again. "Show me" points at each control. The old advice mentioned a lock, which Preflop Lab has no control for; that is gone.
+
+## 1.0.4 - 2026-11-18
+
+- If you update GTOpen's files without restarting it, the page now says so: a "restart GTOpen" note shows at the top right until you close GTOpen and start it again. Before, parts of the page could just go blank, such as Preflop Lab's memory line.
+- Preflop Lab's memory line never goes blank. If it cannot work something out, it says what is missing and why.
+
+## 1.0.3 - 2026-11-18
+
+- The ready-made preflop charts are now called "Canonical GTO charts" everywhere in the app.
+- "Ranges from" in the Preflop Lab says what each choice is: GTOpen's solver works out the ranges for your exact game, the canonical GTO charts are ready-made for a few standard games with nothing to solve. A line under the choice says the same.
+- When the charts fold a seat for you, that seat now reads "no chart" and "Auto-fold" instead of "Fold 100%". Hover it to see why: the charts only cover the common lines.
+- The second chart under a solved hand grid is gone.
+
+## 1.0.2 - 2026-11-18
+
+- Preflop Lab now says in plain words how much memory a game needs, in RAM and on the graphics card, and whether it will solve on the graphics card (GPU) or the processor (CPU), before you build it. When it will be the processor it says why, and the "?" beside it explains how to make the game fit the card. The words "CPU arenas" are gone.
+- The bubbles under SOLVE no longer repeat the progress bar. While a solve runs you see only GPU or CPU there; when it ends you see how it ended and its gap, once.
+
+## 1.0.1 - 2026-11-18
+
+- Preflop Lab's results area carries fewer messages. The "Target reached" line is gone. "Not solved from here on" is now a small warning icon before the spot's title, and Evidence is a small link at the end of that row. Hover or click either one to read the same text as before.
+
+## 1.0.0 - 2026-11-18
+
+The first numbered version. From here on, every change to the app gets a version number and a line in this file.
+
+- The app shows its version and release date at the right end of the top bar. Click it to open this change log.
+
+## Before version numbers
+
+GTOpen had no version numbers before 18 November 2026. This is a short history of what shipped up to then.
+
+### November 2026
+
+Preflop Lab
+
+- **Learned flop values.** Preflop solutions now value each hand by how it plays after the flop, using a neural net trained on many thousands of exact flop solves, and they count rake on the final pot. This is the default for new games. The current net (v3) also covers common live and online games: higher rake, bigger opens, straddles and deeper stacks.
+- **Blockers.** The solver accounts for the cards in your hand making some of your opponents' hands less likely. On for every new game.
+- **Unequal stacks and side pots.** Each seat can have its own stack.
+- **Tournament payouts (ICM).** Enter the payouts and the stacks at the other tables, from a final table to a 1,000-player bubble.
+- **Trust the read.** With a hero seat chosen, a slider sets how far to trust your read on the other players, from fully exploiting them to playing it safe.
+- **Lines the solution never plays are marked "not solved"**, so you don't read a strategy off a spot the solver never worked on.
+- Blinds are entered in big blinds like every other amount, and the build progress bar only moves forward.
+
+Postflop
+
+- **3-way postflop solving** in its own tab, from the flop to the river.
+- **Tournament payouts (ICM)** in heads-up and 3-way postflop solves. A flop sent over from a tournament game in the Preflop Lab keeps its payouts.
+- **Trust the read** in Browse and in reports: choose how much the solution leans on a player model, and see what it costs if the read is wrong.
+- **Least-exploitable locking.** Lock a spot to an overall frequency ("bet a quarter of the time here") and let the solver pick which hands, in the way that gives up the least.
+- **Best bet size.** A report that finds the best single size for a flop bet on every board, and **Find best size** in Browse for the board you are on.
+
+The app
+
+- A strip under the top bar shows the loaded spot and whether it is built or solved. Errors show in one bar with a retry button, and the screens carry less explanatory text.
+- **Contribute compute.** Anyone with an NVIDIA graphics card can help make the training data behind learned flop values. [How to contribute](docs/contribute-compute.md).
+
+### October 2026
+
+- **Compare two reports** side by side, and **undo and redo for lock edits** in Browse (Ctrl+Z, Ctrl+Shift+Z).
+- **Canonical GTO charts in the Preflop Lab.** If you have the chart files on your computer, the Preflop Lab can show them in place of a solve. The charts themselves are not part of GTOpen.
+- Fixes for the all-in option: the all-in threshold is read correctly, and CPU solves with all-in sizes converge again.
+
+### Earlier
+
+The app as it stood by September 2026:
+
+- **Heads-up postflop solver** for the flop, turn and river, on the CPU or an NVIDIA graphics card, with any bet sizes, rake, and locks on a hand or a whole range.
+- **Preflop Lab** for 2 to 9 players, with limps, your own raise sizes for each position, rake, antes and a UTG straddle.
+- **Player models** built from real online hands (Ignition and CoinPoker), to solve against how people actually play.
+- **Reports** that solve one setup across up to 1,755 flops and compare the results by board, high card, hand class or texture.
+- A Windows launcher that builds the app, starts it and opens the browser.

@@ -1,0 +1,28 @@
+# OS and editor noise
+.DS_Store
+*.log
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Rust build artifacts (root workspace and independent reference builds)
+/target/
+/reference/gtopen/target/
+
+# Scratch solves, profiles, benchmarks, and temporary captures
+/artifacts/
+
+# Web builds, dependencies, and Playwright outputs
+node_modules/
+/web/build/
+/web/.svelte-kit/
+/web/test-results*/
+/web/playwright-report*/
+/reference/postflop-web/.next/
+/reference/postflop-web/out/
+
+# wasm-pack outputs
+/wasm/pkg/
+/wasm/pkg-node/
