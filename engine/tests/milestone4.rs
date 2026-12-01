@@ -36,7 +36,7 @@
 use std::time::Instant;
 
 use engine::cfr::{DcfrParams, Solver};
-use engine::config::{SolveConfig, Sizings};
+use engine::config::{Sizings, SolveConfig};
 use engine::game::{Game, NodeInfo};
 use engine::nlhe::NlheGame;
 
@@ -53,8 +53,7 @@ type Report = (u64, f32, f32);
 fn milestone4_cfg() -> SolveConfig {
     let mut cfg = SolveConfig {
         board: "Qs Jh 2h".to_string(),
-        oop_range: "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,65s,54s,A9o+,KTo+,QTo+,JTo"
-            .to_string(),
+        oop_range: "22+,A2s+,K7s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,65s,54s,A9o+,KTo+,QTo+,JTo".to_string(),
         ip_range: "55+,A2s+,K9s+,QTs+,JTs,T9s,98s,ATo+,KJo+,QJo".to_string(),
         effective_stack: 97.0,
         starting_pot: 6.0,
@@ -108,9 +107,7 @@ fn solve(cfg: &SolveConfig, iters: u64, report_every: u64) -> (Solver<NlheGame>,
 fn storage_bytes(g: &NlheGame) -> usize {
     (0..g.num_nodes() as u32)
         .filter_map(|n| match g.node(n) {
-            NodeInfo::Decision { player, num_actions } => {
-                Some(num_actions * g.combo_count(n, player))
-            }
+            NodeInfo::Decision { player, num_actions } => Some(num_actions * g.combo_count(n, player)),
             _ => None,
         })
         .sum::<usize>()
@@ -176,10 +173,7 @@ fn assert_envelope_falls(tag: &str, log: &[Report]) {
     if envelope.last().map(|r| r.0) != log.last().map(|r| r.0) {
         envelope.push(*log.last().unwrap());
     }
-    println!(
-        "{tag} decade envelope: {:?}",
-        envelope.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>()
-    );
+    println!("{tag} decade envelope: {:?}", envelope.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>());
     for w in envelope.windows(2) {
         assert!(
             w[1].1 <= w[0].1 + 1e-6,
@@ -202,15 +196,8 @@ fn assert_envelope_falls(tag: &str, log: &[Report]) {
     // not promise. MEASURED on the corrected game: the small-flop curve never rises at all;
     // the full milestone-4 curve rises once, at iter 175 (0.059247 -> 0.072535), and is
     // still below the 0.079209 of iter 125.
-    let rises = log
-        .windows(2)
-        .filter(|w| w[1].1 > w[0].1 * 1.01 + 1e-6)
-        .map(|w| w[1].0)
-        .collect::<Vec<_>>();
-    assert!(
-        rises.len() <= 1,
-        "{tag}: exploitability rose at iters {rises:?}; a DCFR bounce must be isolated"
-    );
+    let rises = log.windows(2).filter(|w| w[1].1 > w[0].1 * 1.01 + 1e-6).map(|w| w[1].0).collect::<Vec<_>>();
+    assert!(rises.len() <= 1, "{tag}: exploitability rose at iters {rises:?}; a DCFR bounce must be isolated");
     for w in log.windows(3) {
         assert!(
             w[2].1 <= w[0].1 + 1e-6,
@@ -240,11 +227,7 @@ fn assert_final_gates(tag: &str, s: &Solver<NlheGame>, log: &[Report], max_pct: 
         v0 + v1
     );
     assert_eq!(e.pct_of_pot, log.last().unwrap().2, "{tag}: last report is the final state");
-    assert!(
-        e.pct_of_pot < max_pct,
-        "{tag}: exploitability {}% of pot is not below {max_pct}%",
-        e.pct_of_pot
-    );
+    assert!(e.pct_of_pot < max_pct, "{tag}: exploitability {}% of pot is not below {max_pct}%", e.pct_of_pot);
     assert!((v0 + v1).abs() < 1e-3, "{tag}: not zero-sum: {v0} + {v1} = {}", v0 + v1);
 }
 
@@ -280,10 +263,7 @@ fn pool_width() -> usize {
 /// GATE 4. Solving in an explicit `threads`-wide rayon pool.
 #[cfg(feature = "parallel")]
 fn solve_in_pool(threads: usize, cfg: &SolveConfig, iters: u64) -> (Solver<NlheGame>, u64) {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .expect("rayon pool builds");
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("rayon pool builds");
     pool.install(|| {
         assert_eq!(rayon::current_num_threads(), threads);
         let (s, _) = solve(cfg, iters, 0);
@@ -319,11 +299,7 @@ fn assert_thread_count_independent(cfg: &SolveConfig, iters: u64, pools: &[usize
         match &baseline {
             None => baseline = Some(got),
             Some(want) => {
-                assert_eq!(
-                    got.0, want.0,
-                    "exploitability differs at {threads} threads: {} vs {}",
-                    got.0, want.0
-                );
+                assert_eq!(got.0, want.0, "exploitability differs at {threads} threads: {} vs {}", got.0, want.0);
                 assert_eq!(got.1, want.1, "EV differs at {threads} threads");
                 assert_eq!(
                     got.2, want.2,
@@ -338,9 +314,8 @@ fn assert_thread_count_independent(cfg: &SolveConfig, iters: u64, pools: &[usize
     // hash collision cannot hide a difference.
     let (a, _) = solve_in_pool(1, cfg, iters);
     let (b, _) = solve_in_pool(*pools.last().unwrap(), cfg, iters);
-    let decisions: Vec<u32> = (0..a.game().num_nodes() as u32)
-        .filter(|&n| matches!(a.game().node(n), NodeInfo::Decision { .. }))
-        .collect();
+    let decisions: Vec<u32> =
+        (0..a.game().num_nodes() as u32).filter(|&n| matches!(a.game().node(n), NodeInfo::Decision { .. })).collect();
     let step = decisions.len() / 8 + 1;
     let sampled: Vec<u32> = decisions.iter().copied().step_by(step).collect();
     for &n in &sampled {

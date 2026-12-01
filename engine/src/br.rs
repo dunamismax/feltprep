@@ -156,20 +156,14 @@ pub fn expected_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: 
 
 /// Best-response values for both players plus the exploitability of `profile`.
 pub fn exploitability<G: Game, P: StrategyProfile>(game: &G, profile: &P) -> ExploitReport {
-    let br = [
-        best_response_value(game, 0, profile),
-        best_response_value(game, 1, profile),
-    ];
+    let br = [best_response_value(game, 0, profile), best_response_value(game, 1, profile)];
     // Zero-sum: `EV_0 + EV_1 == 0`, so `gain[0] + gain[1] == br[0] + br[1]` exactly and
     // the two expected-value walks would only recompute a cancelling pair. Taking this
     // branch is what keeps every chip solve bit-identical to before `gain` existed.
     let gain = if game.zero_sum() {
         br
     } else {
-        [
-            br[0] - expected_value(game, 0, profile),
-            br[1] - expected_value(game, 1, profile),
-        ]
+        [br[0] - expected_value(game, 0, profile), br[1] - expected_value(game, 1, profile)]
     };
     debug_assert!(
         gain[0] >= -1e-3 && gain[1] >= -1e-3,
@@ -216,15 +210,7 @@ fn root_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P, maxi
     let root = game.root();
     let hn = game.combo_count(root, hero);
     let mut values = vec![0.0f32; hn];
-    subtree_values(
-        game,
-        root,
-        hero,
-        profile,
-        game.root_weights(1 - hero),
-        maximize,
-        &mut values,
-    );
+    subtree_values(game, root, hero, profile, game.root_weights(1 - hero), maximize, &mut values);
 
     let mut total = 0.0f32;
     for (i, &wi) in game.root_weights(hero).iter().take(hn).enumerate() {
@@ -285,8 +271,7 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                     let co = self.scratch.alloc(con);
                     let cout = self.scratch.alloc(chn);
                     for (t, &p) in map_o.iter().enumerate() {
-                        self.scratch.buf[co + t] =
-                            self.scratch.buf[o_off + p as usize] * edge.weight;
+                        self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
                     }
                     self.walk(edge.child, hero, co, con, cout, chn);
                     for (t, &p) in map_h.iter().enumerate() {
@@ -342,8 +327,7 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                     self.scratch.zero(out, hn);
                     for a in 0..num_actions {
                         for i in 0..hn {
-                            let v = self.scratch.buf[sig + a * hn + i]
-                                * self.scratch.buf[evs + a * hn + i];
+                            let v = self.scratch.buf[sig + a * hn + i] * self.scratch.buf[evs + a * hn + i];
                             self.scratch.buf[out + i] += v;
                         }
                     }
@@ -361,8 +345,7 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                     let co = self.scratch.alloc(on);
                     let tmp = self.scratch.alloc(hn);
                     for i in 0..on {
-                        self.scratch.buf[co + i] =
-                            self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
+                        self.scratch.buf[co + i] = self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
                     }
                     self.walk(g.child(node, a), hero, co, on, tmp, hn);
                     for i in 0..hn {

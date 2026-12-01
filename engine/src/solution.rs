@@ -180,10 +180,7 @@ impl Solution {
         let tree = game.tree();
 
         let root_ev_zero_sum = [solver.expected_value(0), solver.expected_value(1)];
-        let root_ev_pot_share = [
-            game.ev_pot_share(0, root_ev_zero_sum[0]),
-            game.ev_pot_share(1, root_ev_zero_sum[1]),
-        ];
+        let root_ev_pot_share = [game.ev_pot_share(0, root_ev_zero_sum[0]), game.ev_pot_share(1, root_ev_zero_sum[1])];
         let report = solver.exploitability();
 
         let mut nodes = Vec::new();
@@ -237,11 +234,7 @@ impl Solution {
                 // equity: `nlhe::term_data` takes the ICM branch and `br` reports
                 // NashConv. In the chip case `report.gain` is `report.br` exactly, so
                 // this line is unchanged for every chip solve.
-                payoff_unit: if cfg.tournament.is_some() {
-                    "cste".to_string()
-                } else {
-                    default_payoff_unit()
-                },
+                payoff_unit: if cfg.tournament.is_some() { "cste".to_string() } else { default_payoff_unit() },
                 gain: report.gain,
             },
             node_count: tree.len() as u32,
@@ -274,8 +267,7 @@ impl Solution {
 
     /// Same as [`Solution::load`] but from any reader.
     pub fn from_reader<R: Read>(reader: R) -> Result<Solution, String> {
-        let sol: Solution =
-            serde_json::from_reader(reader).map_err(|e| format!("cannot parse solution: {e}"))?;
+        let sol: Solution = serde_json::from_reader(reader).map_err(|e| format!("cannot parse solution: {e}"))?;
         if sol.format_version > FORMAT_VERSION {
             return Err(format!(
                 "solution file format_version {} is newer than format_version {} this build \
@@ -299,12 +291,9 @@ impl Solution {
     /// under travel in one file; a file where they disagree is not a solve of the spot it
     /// describes.
     pub fn validate_structure(&self) -> Result<(), String> {
-        let board = self
-            .config
-            .board_cards()
-            .map_err(|e| format!("solution config: {e}"))?;
-        let tree = GameTree::build(&self.config, &board)
-            .map_err(|e| format!("solution config does not build a tree: {e}"))?;
+        let board = self.config.board_cards().map_err(|e| format!("solution config: {e}"))?;
+        let tree =
+            GameTree::build(&self.config, &board).map_err(|e| format!("solution config does not build a tree: {e}"))?;
 
         if tree.len() as u32 != self.node_count {
             return Err(format!(
@@ -361,16 +350,14 @@ impl Solution {
             }
         }
 
-        let by_node: HashMap<u32, &NodeStrategy> =
-            self.nodes.iter().map(|ns| (ns.node, ns)).collect();
+        let by_node: HashMap<u32, &NodeStrategy> = self.nodes.iter().map(|ns| (ns.node, ns)).collect();
         for (i, lock) in self.config.locks.iter().enumerate() {
             let tag = format!("locks[{i}] (line {:?})", lock.line);
-            let (node, num_actions) = tree
-                .resolve_lock(lock)
-                .map_err(|e| format!("structure guard failed: {tag}: {e}"))?;
-            let ns = by_node.get(&node).ok_or_else(|| {
-                format!("structure guard failed: {tag}: node {node} has no stored strategy")
-            })?;
+            let (node, num_actions) =
+                tree.resolve_lock(lock).map_err(|e| format!("structure guard failed: {tag}: {e}"))?;
+            let ns = by_node
+                .get(&node)
+                .ok_or_else(|| format!("structure guard failed: {tag}: node {node} has no stored strategy"))?;
             let want = lock
                 .expand(num_actions, ns.combo_count as usize)
                 .map_err(|e| format!("structure guard failed: {tag}: {e}"))?;
@@ -446,11 +433,7 @@ mod tests {
         // Tamper: drop one action label from a decision node without touching its
         // strategy array, so the guard's very first check (action count vs. the
         // rebuilt tree) is what fires.
-        let ns = sol
-            .nodes
-            .iter_mut()
-            .find(|n| n.actions.len() >= 2)
-            .expect("at least one multi-action decision node");
+        let ns = sol.nodes.iter_mut().find(|n| n.actions.len() >= 2).expect("at least one multi-action decision node");
         ns.actions.pop();
 
         let dir = std::env::temp_dir();
@@ -537,11 +520,8 @@ mod tests {
         let mut cfg = small_cfg();
         // small_cfg has effective_stack = 10, so seat 0 is the shorter in-hand seat
         // and equals it; seat 1 covers.
-        cfg.tournament = Some(Tournament {
-            payouts: vec![500.0, 300.0, 200.0],
-            stacks: vec![10.0, 30.0, 20.0],
-            seats: [0, 1],
-        });
+        cfg.tournament =
+            Some(Tournament { payouts: vec![500.0, 300.0, 200.0], stacks: vec![10.0, 30.0, 20.0], seats: [0, 1] });
         cfg.validate().expect("the tournament block validates");
         let game = NlheGame::new(&cfg).expect("game builds");
         let mut solver = Solver::new(game);

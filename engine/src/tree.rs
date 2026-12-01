@@ -84,9 +84,7 @@ impl Want {
     fn parse(tok: &str) -> Result<Want, String> {
         let (head, amount) = match tok.split_once(':') {
             Some((h, a)) => {
-                let v: f64 = a.trim().parse().map_err(|_| {
-                    format!("bad amount {:?} in step {tok:?}", a.trim())
-                })?;
+                let v: f64 = a.trim().parse().map_err(|_| format!("bad amount {:?} in step {tok:?}", a.trim()))?;
                 (h.trim(), Some(v))
             }
             None => (tok, None),
@@ -94,9 +92,7 @@ impl Want {
         match head.to_ascii_lowercase().as_str() {
             "bet" => Ok(Want::Bet(amount)),
             "raise" => Ok(Want::Raise(amount)),
-            other if amount.is_some() => {
-                Err(format!("{other:?} takes no amount, got {tok:?}"))
-            }
+            other if amount.is_some() => Err(format!("{other:?} takes no amount, got {tok:?}")),
             "fold" => Ok(Want::Fold),
             "check" => Ok(Want::Check),
             "call" => Ok(Want::Call),
@@ -144,7 +140,10 @@ pub enum Terminal {
 #[derive(Debug, Clone)]
 pub enum NodeKind {
     /// A player to act. `player` is 0 for OOP, 1 for IP.
-    Decision { player: u8, actions: Vec<Action> },
+    Decision {
+        player: u8,
+        actions: Vec<Action>,
+    },
     /// A card is dealt, starting `street`. `child_for_card[c]` is [`NO_CHILD`] when
     /// card `c` is already on the board at this node.
     Chance {
@@ -211,22 +210,13 @@ impl GameTree {
             return Err("board contains an out-of-range card".to_string());
         }
         if !cfg.effective_stack.is_finite() || cfg.effective_stack <= 0.0 {
-            return Err(format!(
-                "effective_stack must be a positive finite number, got {}",
-                cfg.effective_stack
-            ));
+            return Err(format!("effective_stack must be a positive finite number, got {}", cfg.effective_stack));
         }
         if !cfg.starting_pot.is_finite() || cfg.starting_pot <= 0.0 {
-            return Err(format!(
-                "starting_pot must be a positive finite number, got {}",
-                cfg.starting_pot
-            ));
+            return Err(format!("starting_pot must be a positive finite number, got {}", cfg.starting_pot));
         }
 
-        let mut builder = Builder {
-            cfg,
-            nodes: Vec::new(),
-        };
+        let mut builder = Builder { cfg, nodes: Vec::new() };
         let root = State {
             street: starting_street,
             pot: cfg.starting_pot,
@@ -241,11 +231,7 @@ impl GameTree {
             board_mask,
         };
         builder.betting_node(root);
-        Ok(GameTree {
-            nodes: builder.nodes,
-            board: board.to_vec(),
-            starting_street,
-        })
+        Ok(GameTree { nodes: builder.nodes, board: board.to_vec(), starting_street })
     }
 
     /// Index of the root node (always 0).
@@ -295,10 +281,7 @@ impl GameTree {
             NodeKind::Chance { child_for_card, .. } => &child_for_card[..],
             _ => &[],
         };
-        actions
-            .iter()
-            .map(|a| a.child)
-            .chain(cards.iter().copied().filter(|&c| c != NO_CHILD))
+        actions.iter().map(|a| a.child).chain(cards.iter().copied().filter(|&c| c != NO_CHILD))
     }
 
     /// Resolves a **line** — a path from the root, written the way a human reads a hand
@@ -331,9 +314,7 @@ impl GameTree {
             if tok.is_empty() {
                 return Err(format!("line {line:?}: step {} is empty", k + 1));
             }
-            node = self
-                .step(node, tok)
-                .map_err(|e| format!("line {line:?}: step {} ({tok:?}) {e}", k + 1))?;
+            node = self.step(node, tok).map_err(|e| format!("line {line:?}: step {} ({tok:?}) {e}", k + 1))?;
         }
         Ok(node)
     }
@@ -356,35 +337,22 @@ impl GameTree {
                     }
                     hit = Some(a.child);
                 }
-                hit.ok_or_else(|| {
-                    format!(
-                        "is not offered at node {node}; available: {}",
-                        self.action_tokens(actions)
-                    )
-                })
+                hit.ok_or_else(|| format!("is not offered at node {node}; available: {}", self.action_tokens(actions)))
             }
             NodeKind::Chance { child_for_card, .. } => {
-                let card = cards::parse_card(tok)
-                    .map_err(|e| format!("must be the card dealt at chance node {node}: {e}"))?;
+                let card =
+                    cards::parse_card(tok).map_err(|e| format!("must be the card dealt at chance node {node}: {e}"))?;
                 match child_for_card[card as usize] {
-                    NO_CHILD => Err(format!(
-                        "cannot be dealt at node {node}; it is already on the board"
-                    )),
+                    NO_CHILD => Err(format!("cannot be dealt at node {node}; it is already on the board")),
                     child => Ok(child),
                 }
             }
-            NodeKind::Terminal(_) => Err(format!(
-                "runs past the end of the hand; node {node} is a terminal"
-            )),
+            NodeKind::Terminal(_) => Err(format!("runs past the end of the hand; node {node} is a terminal")),
         }
     }
 
     fn action_tokens(&self, actions: &[Action]) -> String {
-        actions
-            .iter()
-            .map(|a| a.label.token())
-            .collect::<Vec<_>>()
-            .join(", ")
+        actions.iter().map(|a| a.label.token()).collect::<Vec<_>>().join(", ")
     }
 
     /// Resolves one [`NodeLock`] against this tree: the node its `line` names, and how
@@ -396,9 +364,7 @@ impl GameTree {
     pub fn resolve_lock(&self, lock: &NodeLock) -> Result<(u32, usize), String> {
         let node = self.resolve_line(&lock.line)?;
         match &self.node(node).kind {
-            NodeKind::Decision { player, actions } if *player == lock.player => {
-                Ok((node, actions.len()))
-            }
+            NodeKind::Decision { player, actions } if *player == lock.player => Ok((node, actions.len())),
             NodeKind::Decision { player, .. } => Err(format!(
                 "line {:?} reaches node {node}, where player {player} acts, not player {}",
                 lock.line, lock.player
@@ -407,19 +373,15 @@ impl GameTree {
                 "line {:?} reaches node {node}, a chance node; only decision nodes can be locked",
                 lock.line
             )),
-            NodeKind::Terminal(_) => Err(format!(
-                "line {:?} reaches node {node}, a terminal; only decision nodes can be locked",
-                lock.line
-            )),
+            NodeKind::Terminal(_) => {
+                Err(format!("line {:?} reaches node {node}, a terminal; only decision nodes can be locked", lock.line))
+            }
         }
     }
 
     /// Node totals by kind.
     pub fn counts(&self) -> NodeCounts {
-        let mut c = NodeCounts {
-            total: self.nodes.len(),
-            ..NodeCounts::default()
-        };
+        let mut c = NodeCounts { total: self.nodes.len(), ..NodeCounts::default() };
         for node in &self.nodes {
             match node.kind {
                 NodeKind::Decision { .. } => c.decision += 1,
@@ -465,25 +427,14 @@ impl Builder<'_> {
     fn push(&mut self, kind: NodeKind, pot: f64, stacks: [f64; 2], street: Street) -> u32 {
         // u32 child indices cap the arena. Reaching this needs ~4 billion nodes,
         // which exhausts memory long first; the assert only stops silent truncation.
-        assert!(
-            self.nodes.len() < NO_CHILD as usize,
-            "game tree exceeded {NO_CHILD} nodes"
-        );
-        self.nodes.push(Node {
-            kind,
-            pot,
-            stacks,
-            street,
-        });
+        assert!(self.nodes.len() < NO_CHILD as usize, "game tree exceeded {NO_CHILD} nodes");
+        self.nodes.push(Node { kind, pot, stacks, street });
         (self.nodes.len() - 1) as u32
     }
 
     /// Allocation-free placeholder kind, overwritten once children are built.
     fn placeholder() -> NodeKind {
-        NodeKind::Decision {
-            player: 0,
-            actions: Vec::new(),
-        }
+        NodeKind::Decision { player: 0, actions: Vec::new() }
     }
 
     /// A player to act.
@@ -498,15 +449,9 @@ impl Builder<'_> {
 
         if facing {
             let child = self.fold_terminal(&st, to_call);
-            actions.push(Action {
-                label: ActionLabel::Fold,
-                child,
-            });
+            actions.push(Action { label: ActionLabel::Fold, child });
             let child = self.call_child(&st, to_call);
-            actions.push(Action {
-                label: ActionLabel::Call,
-                child,
-            });
+            actions.push(Action { label: ActionLabel::Call, child });
         } else {
             let child = if st.acted {
                 // Both players have now checked: the street is over.
@@ -517,10 +462,7 @@ impl Builder<'_> {
                 next.acted = true;
                 self.betting_node(next)
             };
-            actions.push(Action {
-                label: ActionLabel::Check,
-                child,
-            });
+            actions.push(Action { label: ActionLabel::Check, child });
         }
 
         // Raising is capped per street; the opening bet of a street is never capped.
@@ -540,10 +482,7 @@ impl Builder<'_> {
             }
         }
 
-        self.nodes[idx as usize].kind = NodeKind::Decision {
-            player: st.to_act,
-            actions,
-        };
+        self.nodes[idx as usize].kind = NodeKind::Decision { player: st.to_act, actions };
         idx
     }
 
@@ -566,11 +505,8 @@ impl Builder<'_> {
         let table = self.cfg.sizings_for(st.to_act, st.street, kind);
 
         let shove_to = st.bets[p] + st.stacks[p];
-        let min_to = if facing {
-            (st.bets[o] + st.last_raise.max(MIN_CHIP)).min(shove_to)
-        } else {
-            MIN_CHIP.min(shove_to)
-        };
+        let min_to =
+            if facing { (st.bets[o] + st.last_raise.max(MIN_CHIP)).min(shove_to) } else { MIN_CHIP.min(shove_to) };
         let allin_at = self.cfg.allin_threshold / 100.0 * st.stacks[p];
 
         let mut out: Vec<(bool, f64)> = Vec::new();
@@ -578,11 +514,8 @@ impl Builder<'_> {
             if !pct.is_finite() || pct <= 0.0 {
                 continue;
             }
-            let raw = if facing {
-                st.bets[o] + (st.pot + to_call) * pct / 100.0
-            } else {
-                st.bets[p] + st.pot * pct / 100.0
-            };
+            let raw =
+                if facing { st.bets[o] + (st.pot + to_call) * pct / 100.0 } else { st.bets[p] + st.pot * pct / 100.0 };
             if !raw.is_finite() {
                 continue;
             }
@@ -639,30 +572,17 @@ impl Builder<'_> {
         let mut stacks = st.stacks;
         stacks[bettor] += uncalled;
         let pot = st.pot - uncalled;
-        self.push(
-            NodeKind::Terminal(Terminal::Fold { folder, pot }),
-            pot,
-            stacks,
-            st.street,
-        )
+        self.push(NodeKind::Terminal(Terminal::Fold { folder, pot }), pot, stacks, st.street)
     }
 
     /// Betting on `st.street` is finished and both players are in for the same amount.
     fn end_street(&mut self, st: State) -> u32 {
-        debug_assert!(
-            (st.bets[0] - st.bets[1]).abs() < EPS,
-            "street ended with unmatched bets"
-        );
+        debug_assert!((st.bets[0] - st.bets[1]).abs() < EPS, "street ended with unmatched bets");
         // Once either player is all in there is nothing left to bet: the remaining
         // streets are dealt straight to showdown.
         let all_in = st.stacks[0] <= EPS || st.stacks[1] <= EPS;
         match st.street.next() {
-            None => self.push(
-                NodeKind::Terminal(Terminal::Showdown { pot: st.pot }),
-                st.pot,
-                st.stacks,
-                st.street,
-            ),
+            None => self.push(NodeKind::Terminal(Terminal::Showdown { pot: st.pot }), st.pot, st.stacks, st.street),
             Some(next) => self.chance(st, next, all_in),
         }
     }
@@ -687,16 +607,9 @@ impl Builder<'_> {
             n.last_raise = 0.0;
             n.prev_aggressor = st.street_aggressor;
             n.street_aggressor = None;
-            children[card as usize] = if betless {
-                self.end_street(n)
-            } else {
-                self.betting_node(n)
-            };
+            children[card as usize] = if betless { self.end_street(n) } else { self.betting_node(n) };
         }
-        self.nodes[idx as usize].kind = NodeKind::Chance {
-            street: next,
-            child_for_card: children,
-        };
+        self.nodes[idx as usize].kind = NodeKind::Chance { street: next, child_for_card: children };
         idx
     }
 }
@@ -751,11 +664,13 @@ mod tests {
 
     fn follow(t: &GameTree, idx: u32, want: ActionLabel) -> u32 {
         match &t.node(idx).kind {
-            NodeKind::Decision { actions, .. } => actions
-                .iter()
-                .find(|a| a.label == want)
-                .unwrap_or_else(|| panic!("no {want:?} at node {idx}; have {:?}", labels(t, idx)))
-                .child,
+            NodeKind::Decision { actions, .. } => {
+                actions
+                    .iter()
+                    .find(|a| a.label == want)
+                    .unwrap_or_else(|| panic!("no {want:?} at node {idx}; have {:?}", labels(t, idx)))
+                    .child
+            }
             other => panic!("node {idx} is not a decision node: {other:?}"),
         }
     }
@@ -772,11 +687,9 @@ mod tests {
 
     fn chance_children(t: &GameTree, idx: u32) -> Vec<u32> {
         match &t.node(idx).kind {
-            NodeKind::Chance { child_for_card, .. } => child_for_card
-                .iter()
-                .copied()
-                .filter(|&c| c != NO_CHILD)
-                .collect(),
+            NodeKind::Chance { child_for_card, .. } => {
+                child_for_card.iter().copied().filter(|&c| c != NO_CHILD).collect()
+            }
             other => panic!("node {idx} is not a chance node: {other:?}"),
         }
     }
@@ -788,21 +701,11 @@ mod tests {
         for (i, node) in t.nodes().iter().enumerate() {
             assert!(node.pot >= -TOL, "node {i}: negative pot {}", node.pot);
             for p in 0..2 {
-                assert!(
-                    node.stacks[p] >= -TOL,
-                    "node {i}: negative stack {}",
-                    node.stacks[p]
-                );
-                assert!(
-                    node.stacks[p] <= cfg.effective_stack + TOL,
-                    "node {i}: stack above starting stack"
-                );
+                assert!(node.stacks[p] >= -TOL, "node {i}: negative stack {}", node.stacks[p]);
+                assert!(node.stacks[p] <= cfg.effective_stack + TOL, "node {i}: stack above starting stack");
             }
             let sum = node.pot + node.stacks[0] + node.stacks[1];
-            assert!(
-                (sum - total).abs() < 1e-6,
-                "node {i}: chips not conserved ({sum} vs {total})"
-            );
+            assert!((sum - total).abs() < 1e-6, "node {i}: chips not conserved ({sum} vs {total})");
             match &node.kind {
                 NodeKind::Decision { player, actions } => {
                     assert!(*player < 2, "node {i}: bad player {player}");
@@ -811,18 +714,11 @@ mod tests {
                         assert!((a.child as usize) < t.len(), "node {i}: child out of range");
                     }
                 }
-                NodeKind::Chance {
-                    street,
-                    child_for_card,
-                } => {
+                NodeKind::Chance { street, child_for_card } => {
                     assert_eq!(*street, node.street);
                     let live = child_for_card.iter().filter(|&&c| c != NO_CHILD).count();
                     // Only cards already on the board at this node are dead.
-                    assert_eq!(
-                        live,
-                        NUM_CARDS - (street.board_len() - 1),
-                        "node {i}: wrong live card count"
-                    );
+                    assert_eq!(live, NUM_CARDS - (street.board_len() - 1), "node {i}: wrong live card count");
                     assert!(street.board_len() > board_len);
                     for &c in child_for_card.iter().filter(|&&c| c != NO_CHILD) {
                         assert!((c as usize) < t.len(), "node {i}: card child out of range");
@@ -839,16 +735,7 @@ mod tests {
         let t = tree_of(&cfg);
 
         // OOP: check / bet 5. IP after a check: check / bet 5. Each bet gets fold / call.
-        assert_eq!(
-            t.counts(),
-            NodeCounts {
-                decision: 4,
-                chance: 0,
-                fold: 2,
-                showdown: 3,
-                total: 9,
-            }
-        );
+        assert_eq!(t.counts(), NodeCounts { decision: 4, chance: 0, fold: 2, showdown: 3, total: 9 });
         assert_eq!(t.root(), 0);
         assert_eq!(t.node(0).street, Street::River);
         assert_eq!(labels(&t, 0), vec![ActionLabel::Check, ActionLabel::Bet(5.0)]);
@@ -906,17 +793,11 @@ mod tests {
         // OOP checks, IP bets 5 into 10, OOP raises to 5 + (15 + 5) = 25.
         let ip = follow(&t, 0, ActionLabel::Check);
         let oop_facing = follow(&t, ip, ActionLabel::Bet(5.0));
-        assert_eq!(
-            labels(&t, oop_facing),
-            vec![ActionLabel::Fold, ActionLabel::Call, ActionLabel::Raise(25.0)]
-        );
+        assert_eq!(labels(&t, oop_facing), vec![ActionLabel::Fold, ActionLabel::Call, ActionLabel::Raise(25.0)]);
 
         // One raise is the cap: IP may only fold or call.
         let ip_facing_raise = follow(&t, oop_facing, ActionLabel::Raise(25.0));
-        assert_eq!(
-            labels(&t, ip_facing_raise),
-            vec![ActionLabel::Fold, ActionLabel::Call]
-        );
+        assert_eq!(labels(&t, ip_facing_raise), vec![ActionLabel::Fold, ActionLabel::Call]);
         assert_invariants(&t, &cfg);
     }
 
@@ -967,18 +848,12 @@ mod tests {
         assert!((t.node(turn_chance).pot - 20.0).abs() < TOL);
         let turn_first = chance_children(&t, turn_chance)[0];
         // 25% of 20 = 5 (donk table), not 15 (bet table).
-        assert_eq!(
-            labels(&t, turn_first),
-            vec![ActionLabel::Check, ActionLabel::Bet(5.0)]
-        );
+        assert_eq!(labels(&t, turn_first), vec![ActionLabel::Check, ActionLabel::Bet(5.0)]);
 
         // Check / check through the flop leaves no previous aggressor: bet table.
         let checked_through = follow(&t, ip, ActionLabel::Check);
         let turn_first = chance_children(&t, checked_through)[0];
-        assert_eq!(
-            labels(&t, turn_first),
-            vec![ActionLabel::Check, ActionLabel::Bet(7.5)]
-        );
+        assert_eq!(labels(&t, turn_first), vec![ActionLabel::Check, ActionLabel::Bet(7.5)]);
         assert_invariants(&t, &cfg);
     }
 
@@ -1008,13 +883,7 @@ mod tests {
         // 2 flop decisions + 1 turn chance + 49 * (2 + 1 + 48 * 3)
         assert_eq!(
             t.counts(),
-            NodeCounts {
-                decision: 2 + 49 * (2 + 48 * 2),
-                chance: 1 + 49,
-                fold: 0,
-                showdown: 49 * 48,
-                total: 7206,
-            }
+            NodeCounts { decision: 2 + 49 * (2 + 48 * 2), chance: 1 + 49, fold: 0, showdown: 49 * 48, total: 7206 }
         );
         assert_invariants(&t, &cfg);
     }
@@ -1048,13 +917,7 @@ mod tests {
             );
             assert_eq!(t.node(i).stacks, [0.0, 0.0]);
         }
-        assert_eq!(
-            nodes
-                .iter()
-                .filter(|&&i| matches!(t.node(i).kind, NodeKind::Terminal(_)))
-                .count(),
-            49 * 48
-        );
+        assert_eq!(nodes.iter().filter(|&&i| matches!(t.node(i).kind, NodeKind::Terminal(_))).count(), 49 * 48);
         assert_invariants(&t, &cfg);
     }
 
@@ -1069,10 +932,7 @@ mod tests {
 
         let ip = follow(&t, 0, ActionLabel::Check);
         let oop_facing = follow(&t, ip, ActionLabel::Bet(5.0));
-        assert_eq!(
-            labels(&t, oop_facing),
-            vec![ActionLabel::Fold, ActionLabel::Call, ActionLabel::Raise(10.0)]
-        );
+        assert_eq!(labels(&t, oop_facing), vec![ActionLabel::Fold, ActionLabel::Call, ActionLabel::Raise(10.0)]);
         assert_invariants(&t, &cfg);
     }
 

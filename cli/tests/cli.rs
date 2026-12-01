@@ -30,16 +30,13 @@ fn offsuit_fixture() -> PathBuf {
 fn grid_cell(stdout: &str, row_label: char, col_label: char) -> String {
     const COL_WIDTH: usize = 9;
     let lines: Vec<&str> = stdout.lines().collect();
-    let header_idx = lines
-        .iter()
-        .position(|l| l.starts_with("     ") && l.len() > 5)
-        .expect("grid header line not found");
+    let header_idx =
+        lines.iter().position(|l| l.starts_with("     ") && l.len() > 5).expect("grid header line not found");
     let header = lines[header_idx].as_bytes();
     let col = (0..13)
         .find(|&c| {
             let start = 5 + c * COL_WIDTH;
-            std::str::from_utf8(&header[start..start + COL_WIDTH]).unwrap().trim().chars().next()
-                == Some(col_label)
+            std::str::from_utf8(&header[start..start + COL_WIDTH]).unwrap().trim().starts_with(col_label)
         })
         .expect("column label not found in grid header");
 
@@ -49,7 +46,7 @@ fn grid_cell(stdout: &str, row_label: char, col_label: char) -> String {
             continue;
         }
         let label = std::str::from_utf8(&bytes[0..4]).unwrap().trim();
-        if label.len() == 1 && label.chars().next() == Some(row_label) {
+        if label.len() == 1 && label.starts_with(row_label) {
             let start = 5 + col * COL_WIDTH;
             return std::str::from_utf8(&bytes[start..start + COL_WIDTH]).unwrap().trim().to_string();
         }
@@ -83,25 +80,13 @@ fn solve_then_show_end_to_end() {
         solve.status.code()
     );
     assert!(solve_stdout.contains("decision"), "expected tree stats: {solve_stdout}");
-    assert!(
-        solve_stdout.contains("[measured]"),
-        "exploitability figures must be labeled measured: {solve_stdout}"
-    );
-    assert!(
-        solve_stdout.contains("=== final report ==="),
-        "missing final report: {solve_stdout}"
-    );
+    assert!(solve_stdout.contains("[measured]"), "exploitability figures must be labeled measured: {solve_stdout}");
+    assert!(solve_stdout.contains("=== final report ==="), "missing final report: {solve_stdout}");
     assert!(solve_stdout.contains("OOP EV"), "missing OOP EV line: {solve_stdout}");
     assert!(out.exists(), "solution file was not written to {out:?}");
 
     let show = bin()
-        .args([
-            "show",
-            "--solution",
-            out.to_str().unwrap(),
-            "--line",
-            "check,bet:100",
-        ])
+        .args(["show", "--solution", out.to_str().unwrap(), "--line", "check,bet:100"])
         .output()
         .expect("run show");
     let show_stdout = String::from_utf8_lossy(&show.stdout);
@@ -116,15 +101,7 @@ fn solve_then_show_end_to_end() {
     assert!(show_stdout.contains('K'), "expected the KK row in the rank grid: {show_stdout}");
 
     let show_combo = bin()
-        .args([
-            "show",
-            "--solution",
-            out.to_str().unwrap(),
-            "--line",
-            "check,bet:100",
-            "--combo",
-            "KcKd",
-        ])
+        .args(["show", "--solution", out.to_str().unwrap(), "--line", "check,bet:100", "--combo", "KcKd"])
         .output()
         .expect("run show --combo");
     let combo_stdout = String::from_utf8_lossy(&show_combo.stdout);
@@ -155,10 +132,8 @@ fn show_rejects_a_line_token_that_does_not_match_any_action() {
         .expect("run solve");
     assert!(solve.status.success());
 
-    let show = bin()
-        .args(["show", "--solution", out.to_str().unwrap(), "--line", "check,bet:33"])
-        .output()
-        .expect("run show");
+    let show =
+        bin().args(["show", "--solution", out.to_str().unwrap(), "--line", "check,bet:33"]).output().expect("run show");
     assert!(!show.status.success(), "expected a non-zero exit for an unmatched line token");
     let stderr = String::from_utf8_lossy(&show.stderr);
     assert!(stderr.contains("no action matches"), "unexpected stderr: {stderr}");
@@ -333,19 +308,13 @@ stderr:
         !stdout.contains("exploitability"),
         "a general-sum solve must never print the word exploitability: {stdout}"
     );
-    assert!(
-        stdout.contains("payoff unit: cste"),
-        "missing the payoff-unit tag: {stdout}"
-    );
+    assert!(stdout.contains("payoff unit: cste"), "missing the payoff-unit tag: {stdout}");
     // The chip solve's own EV lines survive unchanged — `cli.rs` has pinned this
     // substring since before tournaments existed.
     assert!(stdout.contains("OOP EV"), "missing OOP EV line: {stdout}");
     // The volume line: the fixture is 6 seats / 3 paid, and river.toml's tree has
     // 3 fold + 4 showdown terminals, every one of them ICM-mapped.
-    assert!(
-        stdout.contains("icm: 6 seats, 3 paid, 7 terminals mapped"),
-        "missing or wrong ICM volume line: {stdout}"
-    );
+    assert!(stdout.contains("icm: 6 seats, 3 paid, 7 terminals mapped"), "missing or wrong ICM volume line: {stdout}");
 
     // Both seats price a flip against each other, asymmetrically and above chipEV:
     // an all-1.0 matrix (a no-op bubble factor) fails here.
@@ -363,10 +332,7 @@ stderr:
         factors.push(f);
     }
     assert_eq!(factors.len(), 2, "expected one bubble factor per seat: {stdout}");
-    assert!(
-        factors.iter().all(|f| *f > 1.0),
-        "both seats are on a bubble, so both factors must exceed 1: {factors:?}"
-    );
+    assert!(factors.iter().all(|f| *f > 1.0), "both seats are on a bubble, so both factors must exceed 1: {factors:?}");
     assert!(
         (factors[0] - factors[1]).abs() > 0.05,
         "the covered and covering seats must not price the flip alike: {factors:?}"
@@ -389,10 +355,7 @@ stderr:
         String::from_utf8_lossy(&bad.stdout)
     );
     assert!(!bad_stderr.contains("panicked"), "must not panic: {bad_stderr}");
-    assert!(
-        bad_stderr.contains("tournament.seats[1] is 9"),
-        "the error must name the offending seat: {bad_stderr}"
-    );
+    assert!(bad_stderr.contains("tournament.seats[1] is 9"), "the error must name the offending seat: {bad_stderr}");
 
     // A structure file with a solve key in it is rejected rather than silently
     // dropping that key, and the rejection reads as a sentence: this arm carried a
@@ -422,10 +385,7 @@ stderr:
         "the message must read as one sentence, no swallowed continuation: {stray_stderr}"
     );
     for line in stray_stderr.lines() {
-        assert!(
-            !line.trim().contains("   "),
-            "a user-facing message must not carry a run of stray spaces: {line:?}"
-        );
+        assert!(!line.trim().contains("   "), "a user-facing message must not carry a run of stray spaces: {line:?}");
     }
     println!(
         "cli --tournament: 1 accepted structure, 2 rejected files, {} bubble factors \

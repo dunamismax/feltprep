@@ -187,9 +187,7 @@ fn rebuild(kind_like: BaseShape, hi: u8, lo: u8) -> BaseShape {
 /// both ranks together, connector-style (`76s-54s`).
 fn expand_dash(s1: BaseShape, s2: BaseShape, raw: &str) -> Result<Vec<BaseShape>, String> {
     if !same_kind(s1, s2) {
-        return Err(format!(
-            "{raw:?}: dash-range endpoints must be the same kind (pair/suited/offsuit/unpaired)"
-        ));
+        return Err(format!("{raw:?}: dash-range endpoints must be the same kind (pair/suited/offsuit/unpaired)"));
     }
     let (hi1, lo1) = hi_lo(s1).ok_or_else(|| format!("{raw:?}: dash-range not supported on explicit combos"))?;
     let (hi2, lo2) = hi_lo(s2).unwrap();
@@ -267,10 +265,7 @@ impl Range {
             }
             let (shape_part, weight) = match tok.rsplit_once(':') {
                 Some((shape, w)) => {
-                    let w: f32 = w
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("{tok:?}: invalid weight {w:?}"))?;
+                    let w: f32 = w.trim().parse().map_err(|_| format!("{tok:?}: invalid weight {w:?}"))?;
                     if !(0.0..=1.0).contains(&w) {
                         return Err(format!("{tok:?}: weight must be within 0.0..=1.0"));
                     }

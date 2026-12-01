@@ -231,8 +231,8 @@ pub mod reference {
     //! can assert equality rather than merely equal ordering.
 
     use super::{
-        CAT_FLUSH, CAT_FULL_HOUSE, CAT_HIGH_CARD, CAT_PAIR, CAT_QUADS, CAT_SHIFT, CAT_STRAIGHT,
-        CAT_STRAIGHT_FLUSH, CAT_TRIPS, CAT_TWO_PAIR,
+        CAT_FLUSH, CAT_FULL_HOUSE, CAT_HIGH_CARD, CAT_PAIR, CAT_QUADS, CAT_SHIFT, CAT_STRAIGHT, CAT_STRAIGHT_FLUSH,
+        CAT_TRIPS, CAT_TWO_PAIR,
     };
     use crate::cards::{rank, suit, Card};
 
@@ -254,20 +254,15 @@ pub mod reference {
             counts[rank(c) as usize] += 1;
             suit_counts[suit(c) as usize] += 1;
         }
-        let is_flush = suit_counts.iter().any(|&n| n == 5);
+        let is_flush = suit_counts.contains(&5);
 
         // Ranks ordered by multiplicity, then by rank; both descending. This is
         // exactly the tiebreak order for every paired category.
-        let mut groups: Vec<(u8, u8)> = (0..13u8)
-            .filter(|&r| counts[r as usize] > 0)
-            .map(|r| (counts[r as usize], r))
-            .collect();
+        let mut groups: Vec<(u8, u8)> =
+            (0..13u8).filter(|&r| counts[r as usize] > 0).map(|r| (counts[r as usize], r)).collect();
         groups.sort_unstable_by(|a, b| b.cmp(a));
 
-        let distinct: Vec<u8> = (0..13u8)
-            .rev()
-            .filter(|&r| counts[r as usize] > 0)
-            .collect();
+        let distinct: Vec<u8> = (0..13u8).rev().filter(|&r| counts[r as usize] > 0).collect();
         let straight_high = if distinct.len() != 5 {
             None
         } else if distinct[0] - distinct[4] == 4 {
@@ -287,19 +282,9 @@ pub mod reference {
             (_, _, [3, 2]) => (CAT_FULL_HOUSE << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12),
             (true, None, _) => (CAT_FLUSH << CAT_SHIFT) | pack(&groups),
             (false, Some(h), _) => (CAT_STRAIGHT << CAT_SHIFT) | (h << 16),
-            (_, _, [3, 1, 1]) => {
-                (CAT_TRIPS << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12) | (g(2) << 8)
-            }
-            (_, _, [2, 2, 1]) => {
-                (CAT_TWO_PAIR << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12) | (g(2) << 8)
-            }
-            (_, _, [2, 1, 1, 1]) => {
-                (CAT_PAIR << CAT_SHIFT)
-                    | (g(0) << 16)
-                    | (g(1) << 12)
-                    | (g(2) << 8)
-                    | (g(3) << 4)
-            }
+            (_, _, [3, 1, 1]) => (CAT_TRIPS << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12) | (g(2) << 8),
+            (_, _, [2, 2, 1]) => (CAT_TWO_PAIR << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12) | (g(2) << 8),
+            (_, _, [2, 1, 1, 1]) => (CAT_PAIR << CAT_SHIFT) | (g(0) << 16) | (g(1) << 12) | (g(2) << 8) | (g(3) << 4),
             _ => (CAT_HIGH_CARD << CAT_SHIFT) | pack(&groups),
         }
     }
@@ -311,9 +296,9 @@ pub mod reference {
             for j in (i + 1)..7 {
                 let mut five = [0u8; 5];
                 let mut n = 0;
-                for k in 0..7 {
+                for (k, &card) in cards.iter().enumerate() {
                     if k != i && k != j {
-                        five[n] = cards[k];
+                        five[n] = card;
                         n += 1;
                     }
                 }
@@ -488,10 +473,7 @@ mod tests {
         // Same quads, better kicker wins.
         assert!(eval7(&h7("9c 9d 9h 9s Ac 3d 4h")) > eval7(&h7("9c 9d 9h 9s Kc 3d 4h")));
         // Quads with two spare cards: only the best kicker counts.
-        assert_eq!(
-            eval7(&h7("9c 9d 9h 9s Ac 3d 4h")),
-            eval7(&h7("9c 9d 9h 9s Ac 2d 5h"))
-        );
+        assert_eq!(eval7(&h7("9c 9d 9h 9s Ac 3d 4h")), eval7(&h7("9c 9d 9h 9s Ac 2d 5h")));
     }
 
     #[test]

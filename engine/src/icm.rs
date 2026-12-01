@@ -42,15 +42,11 @@ fn equity_counted(stacks: &[f64], payouts: &[f64]) -> (Vec<f64>, usize) {
     // BTreeMap, not HashMap: the accumulation order of the f64 sums below is then
     // fixed, so two runs of the same input agree bit for bit.
     let mut g: BTreeMap<u32, f64> = BTreeMap::from([(0u32, 1.0)]);
-    for place in 0..places {
+    for &payout in payouts.iter().take(places) {
         let mut next: BTreeMap<u32, f64> = BTreeMap::new();
         for (&set, &p) in &g {
             subsets += 1;
-            let remaining = total
-                - (0..n)
-                    .filter(|&i| set >> i & 1 == 1)
-                    .map(|i| stacks[i])
-                    .sum::<f64>();
+            let remaining = total - (0..n).filter(|&i| set >> i & 1 == 1).map(|i| stacks[i]).sum::<f64>();
             for i in 0..n {
                 if set >> i & 1 == 1 || stacks[i] <= 0.0 {
                     continue;
@@ -58,7 +54,7 @@ fn equity_counted(stacks: &[f64], payouts: &[f64]) -> (Vec<f64>, usize) {
                 // Absolute chips, never `1 - sum(fractions)`: the subtraction
                 // form loses precision once a stack dwarfs the rest.
                 let q = p * stacks[i] / remaining;
-                ev[i] += q * payouts[place];
+                ev[i] += q * payout;
                 *next.entry(set | 1 << i).or_insert(0.0) += q;
             }
         }
@@ -80,13 +76,7 @@ fn equity_counted(stacks: &[f64], payouts: &[f64]) -> (Vec<f64>, usize) {
 /// negative, [`equity`] then skips that seat as busted while still counting its
 /// chips in the denominator, and the function returns a plausible-looking wrong
 /// number. A release build must not do that quietly.
-pub fn bubble_factor(
-    stacks: &[f64],
-    payouts: &[f64],
-    hero: usize,
-    villain: usize,
-    risk: f64,
-) -> f64 {
+pub fn bubble_factor(stacks: &[f64], payouts: &[f64], hero: usize, villain: usize, risk: f64) -> f64 {
     assert!(hero != villain, "hero and villain must be different seats");
     assert!(
         risk <= stacks[hero] && risk <= stacks[villain],
@@ -179,10 +169,7 @@ mod tests {
     fn assert_close(got: &[f64], want: &[f64], tol: f64, what: &str) {
         assert_eq!(got.len(), want.len(), "{what}: length");
         for (i, (g, w)) in got.iter().zip(want).enumerate() {
-            assert!(
-                (g - w).abs() <= tol,
-                "{what}: seat {i} got {g} want {w} (tol {tol})"
-            );
+            assert!((g - w).abs() <= tol, "{what}: seat {i} got {g} want {w} (tol {tol})");
         }
     }
 
@@ -221,17 +208,8 @@ mod tests {
         let prize: f64 = payouts.iter().sum();
         let proportional: Vec<f64> = stacks.iter().map(|s| s / total * prize).collect();
         println!("is_not_chip_proportional: mh = {ev:?}, chip-proportional = {proportional:?}");
-        assert_close(
-            &proportional,
-            &[443.90, 292.24, 134.65, 39.21],
-            1e-2,
-            "chip-proportional reference",
-        );
-        let gap = ev
-            .iter()
-            .zip(&proportional)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
+        assert_close(&proportional, &[443.90, 292.24, 134.65, 39.21], 1e-2, "chip-proportional reference");
+        let gap = ev.iter().zip(&proportional).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
         assert!(gap > 100.0, "MH must not collapse to chip share, gap {gap}");
     }
 
@@ -267,11 +245,7 @@ mod tests {
         let (ev_won, subsets_won) = equity_counted(&won, &payouts);
         println!("ten_man_sng_bubble doubled: subsets evaluated = {subsets_won}, ev = {ev_won:?}");
         assert_eq!(subsets_won, 1 + 9 + 36, "46: the busted seat is still a slot");
-        assert!(
-            (ev_won[0] - 184.4444).abs() < 1e-4,
-            "hero after doubling: {}",
-            ev_won[0]
-        );
+        assert!((ev_won[0] - 184.4444).abs() < 1e-4, "hero after doubling: {}", ev_won[0]);
         assert_eq!(ev_won[1], 0.0, "busted seat gets nothing");
 
         // A 1500-chip flip on that table costs more than it pays.
@@ -291,10 +265,7 @@ mod tests {
         let big = bubble_factor(&stacks, &payouts, 0, 1, 1000.0);
         let small = bubble_factor(&stacks, &payouts, 1, 0, 1000.0);
         println!("bubble_factor_is_asymmetric: chip leader {big:.6}, short stack {small:.6}");
-        assert!(
-            (big - small).abs() > 0.05,
-            "covering {big} vs covered {small}"
-        );
+        assert!((big - small).abs() > 0.05, "covering {big} vs covered {small}");
         assert!(big > 1.0 && small > 1.0, "both above chipEV on a bubble");
     }
 
@@ -338,10 +309,7 @@ mod tests {
         assert!(m[0][3] > 1.0 && m[3][0] > 1.0, "both above chipEV on a bubble");
         // Equal stacks (seats 1 and 2) are symmetric to each other, so the matrix
         // is not asymmetric by construction — it is asymmetric where the stacks are.
-        assert!(
-            (m[1][2] - m[2][1]).abs() < 1e-12,
-            "equal stacks must price each other identically"
-        );
+        assert!((m[1][2] - m[2][1]).abs() < 1e-12, "equal stacks must price each other identically");
         // Seat 4 is busted: nothing can move either way.
         assert!(
             m[4].iter().all(|&v| v == 1.0) && (0..n).all(|h| m[h][4] == 1.0),
@@ -350,11 +318,7 @@ mod tests {
         );
         // Agreement with the single-pair function at the same risk.
         let single = bubble_factor(&stacks, &payouts, 0, 3, 1000.0);
-        assert!(
-            (m[0][3] - single).abs() < 1e-12,
-            "matrix {} vs bubble_factor {single}",
-            m[0][3]
-        );
+        assert!((m[0][3] - single).abs() < 1e-12, "matrix {} vs bubble_factor {single}", m[0][3]);
     }
 
     /// Invariants that must hold for any stack vector: the prize pool is fully
@@ -377,10 +341,7 @@ mod tests {
         }
         // A busted seat never enters a subset, so it costs nothing but the inner loop.
         assert_eq!(work_estimate(10, 3, 3), work_estimate(10, 3, 3));
-        assert!(
-            work_estimate(10, 3, 3) < work_estimate(10, 10, 3),
-            "three live seats must cost less than ten"
-        );
+        assert!(work_estimate(10, 3, 3) < work_estimate(10, 10, 3), "three live seats must cost less than ten");
     }
 
     /// The release-build guard: an over-large risk used to make a stack negative and
@@ -412,20 +373,14 @@ mod tests {
             let got: f64 = ev.iter().sum();
             let err = (got - prize).abs() / prize;
             worst_sum_err = worst_sum_err.max(err);
-            assert!(
-                err < 1e-9,
-                "case {case}: equity sums to {got}, prize pool is {prize}"
-            );
+            assert!(err < 1e-9, "case {case}: equity sums to {got}, prize pool is {prize}");
             assert!(ev.iter().all(|e| *e >= 0.0), "case {case}: negative equity");
 
             // Equal stacks share equally, exactly: every term in the DP is the
             // same value, so the sums are bit-identical across seats.
             let flat = vec![stacks[0]; n];
             let ev_flat = equity(&flat, &payouts);
-            assert!(
-                ev_flat.iter().all(|e| *e == ev_flat[0]),
-                "case {case}: equal stacks disagree: {ev_flat:?}"
-            );
+            assert!(ev_flat.iter().all(|e| *e == ev_flat[0]), "case {case}: equal stacks disagree: {ev_flat:?}");
             assert!(
                 (ev_flat.iter().sum::<f64>() - prize).abs() / prize < 1e-9,
                 "case {case}: equal stacks lose the pool"
@@ -433,7 +388,7 @@ mod tests {
 
             // Busting the last seat gives it zero and leaves the pool intact
             // whenever enough live seats remain to fill the paid places.
-            if n - 1 >= places {
+            if n > places {
                 let mut busted = stacks.clone();
                 busted[n - 1] = 0.0;
                 let ev_busted = equity(&busted, &payouts);

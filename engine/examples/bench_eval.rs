@@ -57,12 +57,7 @@ fn main() {
         let elapsed = start.elapsed();
         let rate = hands.len() as f64 / elapsed.as_secs_f64();
         best_rate = best_rate.max(rate);
-        println!(
-            "pass {pass}: {:.3?}  {:.2} M evals/sec  (checksum {})",
-            elapsed,
-            rate / 1e6,
-            black_box(acc)
-        );
+        println!("pass {pass}: {:.3?}  {:.2} M evals/sec  (checksum {})", elapsed, rate / 1e6, black_box(acc));
     }
     println!("best: {:.2} M evals/sec", best_rate / 1e6);
 }

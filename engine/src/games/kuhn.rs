@@ -168,11 +168,8 @@ mod tests {
         for (i, chips, pct) in &log {
             println!("kuhn iter {i:>6}  exploitability {chips:.9} chips  {pct:.6}% of pot");
         }
-        let curve: Vec<(u64, f32, f32)> = log
-            .iter()
-            .copied()
-            .filter(|(i, _, _)| matches!(i, 100 | 1_000 | 10_000))
-            .collect();
+        let curve: Vec<(u64, f32, f32)> =
+            log.iter().copied().filter(|(i, _, _)| matches!(i, 100 | 1_000 | 10_000)).collect();
         assert_eq!(curve.len(), 3, "expected reports at 100/1000/10000");
 
         // 1. converged, and monotone non-increasing along the way.
@@ -191,10 +188,7 @@ mod tests {
 
         // 2. game value to P1 (player 0) is -1/18.
         let value = s.expected_value(0);
-        assert!(
-            (value - (-1.0 / 18.0)).abs() < 2e-3,
-            "root value {value} != -1/18"
-        );
+        assert!((value - (-1.0 / 18.0)).abs() < 2e-3, "root value {value} != -1/18");
         // zero-sum cross-check.
         let v1 = s.expected_value(1);
         assert!((value + v1).abs() < 1e-4, "values {value} + {v1} are not zero-sum");
@@ -224,11 +218,7 @@ mod tests {
         assert!(a <= 1.0 / 3.0 + TOL, "P1 J-bet {a} outside [0, 1/3]");
         assert!((bet(&n0, 2) - 3.0 * a).abs() < TOL, "P1 K-bet != 3 * J-bet");
         assert!(bet(&n0, 1) < TOL, "P1 should check Q, bets {}", bet(&n0, 1));
-        assert!(
-            (call(&n4, 1) - (a + 1.0 / 3.0)).abs() < TOL,
-            "P1 Q-call {} != a + 1/3",
-            call(&n4, 1)
-        );
+        assert!((call(&n4, 1) - (a + 1.0 / 3.0)).abs() < TOL, "P1 Q-call {} != a + 1/3", call(&n4, 1));
         assert!(call(&n4, 2) > 1.0 - TOL, "P1 should always call K");
         assert!(call(&n4, 0) < TOL, "P1 should always fold J");
         assert!(call(&n2, 2) > 1.0 - TOL, "P2 should always call K");

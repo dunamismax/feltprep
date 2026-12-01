@@ -92,9 +92,7 @@ fn solve(cfg: &SolveConfig, iters: u64) -> Solver<NlheGame> {
 }
 
 fn decision_nodes(g: &NlheGame) -> Vec<u32> {
-    (0..g.num_nodes() as u32)
-        .filter(|&n| matches!(g.node(n), NodeInfo::Decision { .. }))
-        .collect()
+    (0..g.num_nodes() as u32).filter(|&n| matches!(g.node(n), NodeInfo::Decision { .. })).collect()
 }
 
 /// Mean probability of action `action` over every combo at decision node `node`.
@@ -139,10 +137,8 @@ fn locking_oop_to_never_bluff_moves_ip_the_predicted_way() {
 
     // Action 1 at the root is the bet; action 1 facing it is the call.
     let combos = game.live_combos(root, 0).to_vec();
-    let trips: Vec<bool> = combos
-        .iter()
-        .map(|&(a, b)| cards::rank(a) == cards::rank(b) && cards::rank(a) == 11)
-        .collect();
+    let trips: Vec<bool> =
+        combos.iter().map(|&(a, b)| cards::rank(a) == cards::rank(b) && cards::rank(a) == 11).collect();
     let n = combos.len();
     println!(
         "spot: OOP {n} combos ({} trip kings, {} ace-high), IP {} bluffcatchers",
@@ -159,12 +155,7 @@ fn locking_oop_to_never_bluff_moves_ip_the_predicted_way() {
         pure_value[n + i] = if is_trips { 1.0 } else { 0.0 };
     }
     let locked_cfg = SolveConfig {
-        locks: vec![NodeLock {
-            line: String::new(),
-            player: 0,
-            freqs: None,
-            strategy: Some(pure_value.clone()),
-        }],
+        locks: vec![NodeLock { line: String::new(), player: 0, freqs: None, strategy: Some(pure_value.clone()) }],
         ..cfg.clone()
     };
     let locked = solve(&locked_cfg, ITERS);
@@ -201,10 +192,7 @@ fn locking_oop_to_never_bluff_moves_ip_the_predicted_way() {
          {free_call:.4}"
     );
     assert!(locked_call < 0.05, "IP should barely call at all: {locked_call:.4}");
-    assert!(
-        locked_ev > free_ev + 0.1,
-        "IP must gain from the lock: {locked_ev:.4} vs {free_ev:.4}"
-    );
+    assert!(locked_ev > free_ev + 0.1, "IP must gain from the lock: {locked_ev:.4} vs {free_ev:.4}");
     // Both runs are still converged solutions of their own game.
     for (tag, s) in [("free", &free), ("locked", &locked)] {
         let e = s.exploitability();
@@ -225,9 +213,7 @@ fn lock_everything(cfg: &SolveConfig, s: &Solver<NlheGame>, lines: &[(&str, u8)]
                     line: line.to_string(),
                     player,
                     freqs: None,
-                    strategy: Some(
-                        s.average_strategy(node).iter().map(|&x| x as f64).collect(),
-                    ),
+                    strategy: Some(s.average_strategy(node).iter().map(|&x| x as f64).collect()),
                 }
             })
             .collect(),
@@ -248,8 +234,7 @@ fn a_lock_on_every_node_reproduces_the_profile_exactly() {
     let cfg = river_cfg();
     let free = solve(&cfg, 2_000);
     // The whole tree: OOP's lead, IP facing it, IP after a check, OOP facing that bet.
-    let lines: [(&str, u8); 4] =
-        [("", 0), ("bet:10", 1), ("check", 1), ("check,bet:10", 0)];
+    let lines: [(&str, u8); 4] = [("", 0), ("bet:10", 1), ("check", 1), ("check,bet:10", 0)];
     let locked_cfg = lock_everything(&cfg, &free, &lines);
     assert_eq!(decision_nodes(free.game()).len(), lines.len(), "every node is covered");
 
@@ -265,7 +250,11 @@ fn a_lock_on_every_node_reproduces_the_profile_exactly() {
     }
     for p in 0..2u8 {
         let (a, b) = (free.expected_value(p), locked.expected_value(p));
-        println!("fully locked: player {p} EV free {a:.9} locked {b:.9}  bits {:#010x} vs {:#010x}", a.to_bits(), b.to_bits());
+        println!(
+            "fully locked: player {p} EV free {a:.9} locked {b:.9}  bits {:#010x} vs {:#010x}",
+            a.to_bits(),
+            b.to_bits()
+        );
         assert_eq!(a.to_bits(), b.to_bits(), "player {p} EV is not bit-identical");
     }
     // Neither player may deviate anywhere, so best response == own value and the two
@@ -355,10 +344,7 @@ fn a_locked_solve_is_thread_count_independent() {
 
     let mut baseline: Option<(f32, f32, u64)> = None;
     for threads in [1usize, 3, 8] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("rayon pool builds");
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("rayon pool builds");
         let t0 = Instant::now();
         let got = pool.install(|| {
             assert_eq!(rayon::current_num_threads(), threads);
@@ -377,10 +363,7 @@ fn a_locked_solve_is_thread_count_independent() {
         );
         match baseline {
             None => baseline = Some(got),
-            Some(want) => assert_eq!(
-                got, want,
-                "a locked solve differs at {threads} threads: {got:?} vs {want:?}"
-            ),
+            Some(want) => assert_eq!(got, want, "a locked solve differs at {threads} threads: {got:?} vs {want:?}"),
         }
     }
 }
@@ -391,14 +374,8 @@ fn a_locked_solve_is_thread_count_independent() {
 #[test]
 fn malformed_locks_are_rejected_when_the_game_is_built() {
     let cfg = river_cfg();
-    let good = NodeLock {
-        line: "bet:10".to_string(),
-        player: 1,
-        freqs: Some(vec![0.5, 0.5]),
-        strategy: None,
-    };
-    NlheGame::new(&SolveConfig { locks: vec![good.clone()], ..cfg.clone() })
-        .expect("a well formed lock builds");
+    let good = NodeLock { line: "bet:10".to_string(), player: 1, freqs: Some(vec![0.5, 0.5]), strategy: None };
+    NlheGame::new(&SolveConfig { locks: vec![good.clone()], ..cfg.clone() }).expect("a well formed lock builds");
 
     let cases: [(NodeLock, &str); 8] = [
         // Bad line: a step that is not an action, an amount the node does not offer, and
@@ -410,16 +387,10 @@ fn malformed_locks_are_rejected_when_the_game_is_built() {
         (NodeLock { player: 0, ..good.clone() }, "where player 1 acts, not player 0"),
         // Bad arity, both forms.
         (NodeLock { freqs: Some(vec![1.0]), ..good.clone() }, "offers 2 actions"),
-        (
-            NodeLock { freqs: None, strategy: Some(vec![1.0, 0.0]), ..good.clone() },
-            "2 actions * 12 combos = 24",
-        ),
+        (NodeLock { freqs: None, strategy: Some(vec![1.0, 0.0]), ..good.clone() }, "2 actions * 12 combos = 24"),
         // Rows that are not distributions.
         (NodeLock { freqs: Some(vec![0.5, 0.4]), ..good.clone() }, "sum to 0.9"),
-        (
-            NodeLock { freqs: None, strategy: Some(vec![0.25; 24]), ..good.clone() },
-            "sum to 0.5, not 1",
-        ),
+        (NodeLock { freqs: None, strategy: Some(vec![0.25; 24]), ..good.clone() }, "sum to 0.5, not 1"),
     ];
     for (lock, needle) in cases {
         let err = NlheGame::new(&SolveConfig { locks: vec![lock.clone()], ..cfg.clone() })
@@ -430,10 +401,7 @@ fn malformed_locks_are_rejected_when_the_game_is_built() {
     }
 
     // Two locks on the same node are ambiguous, whichever way round they are written.
-    let err = NlheGame::new(&SolveConfig {
-        locks: vec![good.clone(), good.clone()],
-        ..cfg.clone()
-    })
-    .expect_err("a doubly locked node must be rejected");
+    let err = NlheGame::new(&SolveConfig { locks: vec![good.clone(), good.clone()], ..cfg.clone() })
+        .expect_err("a doubly locked node must be rejected");
     assert!(err.contains("already locked"), "{err}");
 }

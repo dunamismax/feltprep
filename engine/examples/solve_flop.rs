@@ -40,10 +40,8 @@ fn main() {
         std::process::exit(2);
     };
     let iters: u64 = iters.parse().expect("iterations must be a number");
-    let report_every: u64 = args
-        .get(2)
-        .map(|s| s.parse().expect("report_every must be a number"))
-        .unwrap_or((iters / 10).max(1));
+    let report_every: u64 =
+        args.get(2).map(|s| s.parse().expect("report_every must be a number")).unwrap_or((iters / 10).max(1));
 
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     let cfg = SolveConfig::from_toml_str(&text).expect("config parses");
@@ -63,21 +61,10 @@ fn main() {
         counts.showdown,
         game.num_boards()
     );
-    println!(
-        "combos at root: OOP {}, IP {}   build {:?}",
-        game.combo_count(0, 0),
-        game.combo_count(0, 1),
-        build
-    );
+    println!("combos at root: OOP {}, IP {}   build {:?}", game.combo_count(0, 0), game.combo_count(0, 1), build);
     let store = storage_bytes(&game);
     let maps = game.chance_map_bytes();
-    println!(
-        "memory: regret+strategy {} B ({:.1} MB), chance maps {} B ({:.1} MB)",
-        store,
-        mb(store),
-        maps,
-        mb(maps)
-    );
+    println!("memory: regret+strategy {} B ({:.1} MB), chance maps {} B ({:.1} MB)", store, mb(store), maps, mb(maps));
     #[cfg(feature = "parallel")]
     println!("threads: {}", rayon::current_num_threads());
     #[cfg(not(feature = "parallel"))]
@@ -101,7 +88,7 @@ fn main() {
         wall,
         iters,
         wall.as_secs_f64() * 1000.0 / iters as f64,
-        if report_every > 0 { iters / report_every } else { 0 }
+        iters.checked_div(report_every).unwrap_or(0)
     );
     match telemetry::peak_rss_bytes() {
         Some(b) => println!("MEASURED peak RSS: {b} B ({:.1} MB)", mb(b as usize)),

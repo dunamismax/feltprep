@@ -101,8 +101,7 @@ pub fn run(args: SolveArgs) -> Result<(), String> {
         return Err("--report-every must be at least 1 (it drives the stop-condition check)".into());
     }
 
-    let text = std::fs::read_to_string(&args.config)
-        .map_err(|e| format!("cannot read {:?}: {e}", args.config))?;
+    let text = std::fs::read_to_string(&args.config).map_err(|e| format!("cannot read {:?}: {e}", args.config))?;
     let mut cfg = SolveConfig::from_toml_str(&text)?;
 
     if let Some(b) = args.board {
@@ -132,11 +131,9 @@ pub fn run(args: SolveArgs) -> Result<(), String> {
     cfg.validate()?;
 
     if cfg.turn_chance_sampling {
-        return Err(
-            "turn_chance_sampling is set, but exact search is the only mode implemented so far \
+        return Err("turn_chance_sampling is set, but exact search is the only mode implemented so far \
              (the flag exists for a future speed mode) - refusing to silently approximate"
-                .to_string(),
-        );
+            .to_string());
     }
 
     if let Some(n) = args.threads {
@@ -177,10 +174,7 @@ pub fn run(args: SolveArgs) -> Result<(), String> {
 
     if let Some(out) = args.out {
         let sol = Solution::from_solver(&solver, wall_seconds);
-        let is_fpsol = out
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("fpsol"));
+        let is_fpsol = out.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fpsol"));
         if is_fpsol {
             sol.save_fpsol(&out)?;
         } else {
@@ -228,19 +222,13 @@ fn print_final_report(solver: &Solver<NlheGame>, wall_seconds: f64) {
     match &cfg.tournament {
         // Chips: the game is zero-sum, so this number is a genuine bound on what
         // either player can win by deviating.
-        None => println!(
-            "exploitability: {:.6} chips  {:.4}% of pot  [measured]",
-            report.chips, report.pct_of_pot
-        ),
+        None => println!("exploitability: {:.6} chips  {:.4}% of pot  [measured]", report.chips, report.pct_of_pot),
         // Tournament equity: the game is general-sum (the frozen field trades
         // equity), so the same slot holds NashConv and is never called
         // exploitability. See the `engine::br` module docs.
         Some(_) => {
             println!("payoff unit: cste (chip-scaled tournament equity)");
-            println!(
-                "NashConv: {:.6} cste chips  {:.4}% of pot  [measured]",
-                report.chips, report.pct_of_pot
-            );
+            println!("NashConv: {:.6} cste chips  {:.4}% of pot  [measured]", report.chips, report.pct_of_pot);
             println!(
                 "  (both players' unilateral best-response gains, summed; the game is \
                  general-sum, so zero does not certify a minimum EV)"
@@ -302,11 +290,8 @@ fn print_icm_block(game: &NlheGame, t: &Tournament, gain: [f32; 2], i16: bool) {
 /// payout named.
 fn read_tournament(path: &Path) -> Result<Tournament, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
-    let mut doc: toml::Table =
-        toml::from_str(&text).map_err(|e| format!("invalid tournament file {path:?}: {e}"))?;
-    let block = doc
-        .remove("tournament")
-        .ok_or_else(|| format!("{path:?} has no [tournament] table"))?;
+    let mut doc: toml::Table = toml::from_str(&text).map_err(|e| format!("invalid tournament file {path:?}: {e}"))?;
+    let block = doc.remove("tournament").ok_or_else(|| format!("{path:?} has no [tournament] table"))?;
     if !doc.is_empty() {
         let keys: Vec<&str> = doc.keys().map(String::as_str).collect();
         return Err(format!(
@@ -315,7 +300,5 @@ fn read_tournament(path: &Path) -> Result<Tournament, String> {
             keys.join(", ")
         ));
     }
-    block
-        .try_into()
-        .map_err(|e| format!("invalid [tournament] in {path:?}: {e}"))
+    block.try_into().map_err(|e| format!("invalid [tournament] in {path:?}: {e}"))
 }

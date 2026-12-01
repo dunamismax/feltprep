@@ -80,10 +80,7 @@ pub struct Sizings {
 impl Sizings {
     /// Table from a percent list and an all-in flag.
     pub fn new(percents: &[f64], allin: bool) -> Sizings {
-        Sizings {
-            percents: percents.to_vec(),
-            allin,
-        }
+        Sizings { percents: percents.to_vec(), allin }
     }
 
     /// True when this table offers no action at all.
@@ -163,11 +160,7 @@ impl BetSizings {
     fn tables(&self) -> Vec<(String, &Sizings)> {
         let mut out = Vec::with_capacity(18);
         for (pname, p) in [("oop", &self.oop), ("ip", &self.ip)] {
-            for (sname, s) in [
-                ("flop", &p.flop),
-                ("turn", &p.turn),
-                ("river", &p.river),
-            ] {
+            for (sname, s) in [("flop", &p.flop), ("turn", &p.turn), ("river", &p.river)] {
                 for (kname, k) in [("bet", &s.bet), ("raise", &s.raise), ("donk", &s.donk)] {
                     out.push((format!("sizings.{pname}.{sname}.{kname}"), k));
                 }
@@ -267,15 +260,11 @@ impl Tournament {
         // 1. The table.
         let n = self.stacks.len();
         if !(2..=MAX_SEATS).contains(&n) {
-            return Err(format!(
-                "tournament.stacks must list 2 to {MAX_SEATS} seats, got {n}"
-            ));
+            return Err(format!("tournament.stacks must list 2 to {MAX_SEATS} seats, got {n}"));
         }
         for (i, &s) in self.stacks.iter().enumerate() {
             if !s.is_finite() || s < 0.0 {
-                return Err(format!(
-                    "tournament.stacks[{i}] is {s}; every stack must be finite and non-negative"
-                ));
+                return Err(format!("tournament.stacks[{i}] is {s}; every stack must be finite and non-negative"));
             }
         }
         let alive = self.stacks.iter().filter(|&&s| s > 0.0).count();
@@ -304,9 +293,7 @@ impl Tournament {
         }
         for (i, &p) in self.payouts.iter().enumerate() {
             if !p.is_finite() || p < 0.0 {
-                return Err(format!(
-                    "tournament.payouts[{i}] is {p}; every prize must be finite and non-negative"
-                ));
+                return Err(format!("tournament.payouts[{i}] is {p}; every prize must be finite and non-negative"));
             }
         }
         for i in 1..self.payouts.len() {
@@ -322,24 +309,17 @@ impl Tournament {
         }
         let pool: f64 = self.payouts.iter().sum();
         if pool <= 0.0 {
-            return Err(format!(
-                "tournament.payouts sum to {pool}; the prize pool must be positive"
-            ));
+            return Err(format!("tournament.payouts sum to {pool}; the prize pool must be positive"));
         }
 
         // 3. The two seats in the hand.
         for (p, &seat) in self.seats.iter().enumerate() {
             if seat >= n {
-                return Err(format!(
-                    "tournament.seats[{p}] is {seat} but tournament.stacks has only {n} seats"
-                ));
+                return Err(format!("tournament.seats[{p}] is {seat} but tournament.stacks has only {n} seats"));
             }
         }
         if self.seats[0] == self.seats[1] {
-            return Err(format!(
-                "tournament.seats are both {}; the OOP and IP seats must be different",
-                self.seats[0]
-            ));
+            return Err(format!("tournament.seats are both {}; the OOP and IP seats must be different", self.seats[0]));
         }
 
         // 4. Neither in-hand seat may be shorter than the tree's stack.
@@ -452,10 +432,7 @@ impl NodeLock {
         let out: Vec<f32> = match (&self.freqs, &self.strategy) {
             (Some(f), None) => {
                 if f.len() != num_actions {
-                    return Err(format!(
-                        "freqs has {} entries but the node offers {num_actions} actions",
-                        f.len()
-                    ));
+                    return Err(format!("freqs has {} entries but the node offers {num_actions} actions", f.len()));
                 }
                 let mut v = vec![0.0f32; num_actions * combo_count];
                 for (a, &p) in f.iter().enumerate() {
@@ -539,9 +516,7 @@ impl NodeLock {
         if let Some(f) = &self.freqs {
             let sum: f64 = f.iter().sum();
             if (sum - 1.0).abs() > LOCK_TOL as f64 {
-                return Err(format!(
-                    "freqs sum to {sum}, not 1 (tolerance {LOCK_TOL})"
-                ));
+                return Err(format!("freqs sum to {sum}, not 1 (tolerance {LOCK_TOL})"));
             }
         }
         Ok(())
@@ -689,8 +664,7 @@ impl SolveConfig {
     /// Unknown keys are rejected so a typo'd sizing table cannot silently disable
     /// an action.
     pub fn from_toml_str(s: &str) -> Result<SolveConfig, String> {
-        let cfg: SolveConfig =
-            toml::from_str(s).map_err(|e| format!("invalid TOML config: {e}"))?;
+        let cfg: SolveConfig = toml::from_str(s).map_err(|e| format!("invalid TOML config: {e}"))?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -724,22 +698,14 @@ impl SolveConfig {
         positive("effective_stack", self.effective_stack)?;
         positive("starting_pot", self.starting_pot)?;
 
-        if !(self.allin_threshold.is_finite()
-            && self.allin_threshold > 0.0
-            && self.allin_threshold <= 100.0)
-        {
-            return Err(format!(
-                "allin_threshold must be in (0, 100], got {}",
-                self.allin_threshold
-            ));
+        if !(self.allin_threshold.is_finite() && self.allin_threshold > 0.0 && self.allin_threshold <= 100.0) {
+            return Err(format!("allin_threshold must be in (0, 100], got {}", self.allin_threshold));
         }
 
         for (path, table) in self.sizings.tables() {
             for &pct in &table.percents {
                 if !pct.is_finite() || pct <= 0.0 {
-                    return Err(format!(
-                        "{path}.percents contains {pct}; percents must be positive and finite"
-                    ));
+                    return Err(format!("{path}.percents contains {pct}; percents must be positive and finite"));
                 }
             }
         }
@@ -768,16 +734,10 @@ impl SolveConfig {
         }
 
         if !(self.rake.percent.is_finite() && (0.0..=100.0).contains(&self.rake.percent)) {
-            return Err(format!(
-                "rake.percent must be in [0, 100], got {}",
-                self.rake.percent
-            ));
+            return Err(format!("rake.percent must be in [0, 100], got {}", self.rake.percent));
         }
         if !self.rake.cap.is_finite() || self.rake.cap < 0.0 {
-            return Err(format!(
-                "rake.cap must be a non-negative finite number, got {}",
-                self.rake.cap
-            ));
+            return Err(format!("rake.cap must be a non-negative finite number, got {}", self.rake.cap));
         }
 
         if !self.target_exploitability.is_finite() || self.target_exploitability < 0.0 {
@@ -789,11 +749,7 @@ impl SolveConfig {
         if self.max_iterations == 0 {
             return Err("max_iterations must be at least 1".to_string());
         }
-        for (name, v) in [
-            ("alpha", self.alpha),
-            ("beta", self.beta),
-            ("gamma", self.gamma),
-        ] {
+        for (name, v) in [("alpha", self.alpha), ("beta", self.beta), ("gamma", self.gamma)] {
             if !v.is_finite() {
                 return Err(format!("{name} must be finite, got {v}"));
             }
@@ -802,8 +758,7 @@ impl SolveConfig {
         // Locks are checked as far as they can be without a tree; the line, the arity
         // and the per-combo sums need one, and are checked when the game is built.
         for (i, lock) in self.locks.iter().enumerate() {
-            lock.validate_shape()
-                .map_err(|e| format!("locks[{i}] (line {:?}): {e}", lock.line))?;
+            lock.validate_shape().map_err(|e| format!("locks[{i}] (line {:?}): {e}", lock.line))?;
         }
 
         if let Some(t) = &self.tournament {
@@ -928,10 +883,7 @@ starting_pot = 10.0
             (SolveConfig { starting_pot: -1.0, ..ok.clone() }, "starting_pot"),
             (SolveConfig { allin_threshold: 0.0, ..ok.clone() }, "allin_threshold"),
             (SolveConfig { max_iterations: 0, ..ok.clone() }, "max_iterations"),
-            (
-                SolveConfig { rake: Rake { percent: 120.0, cap: 0.0 }, ..ok.clone() },
-                "rake.percent",
-            ),
+            (SolveConfig { rake: Rake { percent: 120.0, cap: 0.0 }, ..ok.clone() }, "rake.percent"),
         ];
         for (cfg, needle) in cases {
             let err = cfg.validate().expect_err(&format!("expected failure, needle {needle}"));
@@ -1029,13 +981,8 @@ starting_pot = 10.0
         assert_eq!(SolveConfig::from_toml_str(&out).expect("reparse"), cfg);
 
         // Two actions, two combos: broadcast and per-combo expand to the same layout.
-        assert_eq!(
-            cfg.locks[0].expand(2, 2).expect("expand"),
-            vec![1.0, 0.25, 0.0, 0.75]
-        );
-        assert_eq!(cfg.locks[1].expand(2, 3).expect("expand"), vec![
-            0.667, 0.667, 0.667, 0.333, 0.333, 0.333
-        ]);
+        assert_eq!(cfg.locks[0].expand(2, 2).expect("expand"), vec![1.0, 0.25, 0.0, 0.75]);
+        assert_eq!(cfg.locks[1].expand(2, 3).expect("expand"), vec![0.667, 0.667, 0.667, 0.333, 0.333, 0.333]);
         // Default: no locks at all, and the key is omitted rather than written empty.
         let plain = SolveConfig::from_toml_str(MINIMAL).expect("parse");
         assert!(plain.locks.is_empty());
@@ -1046,18 +993,10 @@ starting_pot = 10.0
     fn validate_rejects_a_malformed_lock() {
         let ok = SolveConfig::from_toml_str(MINIMAL).expect("baseline parses");
         let with = |lock: NodeLock| SolveConfig { locks: vec![lock], ..ok.clone() };
-        let base = NodeLock {
-            line: String::new(),
-            player: 0,
-            freqs: Some(vec![0.5, 0.5]),
-            strategy: None,
-        };
+        let base = NodeLock { line: String::new(), player: 0, freqs: Some(vec![0.5, 0.5]), strategy: None };
         let cases: [(NodeLock, &str); 6] = [
             (NodeLock { player: 2, ..base.clone() }, "player must be 0"),
-            (
-                NodeLock { strategy: Some(vec![1.0, 0.0]), ..base.clone() },
-                "not both",
-            ),
+            (NodeLock { strategy: Some(vec![1.0, 0.0]), ..base.clone() }, "not both"),
             (NodeLock { freqs: None, ..base.clone() }, "set one of"),
             (NodeLock { freqs: Some(vec![]), ..base.clone() }, "is empty"),
             (NodeLock { freqs: Some(vec![1.5, -0.5]), ..base.clone() }, "outside [0, 1]"),
@@ -1095,10 +1034,7 @@ seats = [0, 1]
         let plain = SolveConfig::from_toml_str(MINIMAL).expect("parse");
         assert_eq!(plain.tournament, None);
         let out = toml::to_string(&plain).expect("serialize");
-        assert!(
-            !out.contains("tournament"),
-            "no block means no key, or the existing round-trip tests break: {out}"
-        );
+        assert!(!out.contains("tournament"), "no block means no key, or the existing round-trip tests break: {out}");
 
         let cfg = tourney_cfg();
         let t = cfg.tournament.as_ref().expect("block parsed");
@@ -1112,8 +1048,10 @@ seats = [0, 1]
 
     #[test]
     fn unknown_key_in_tournament_is_rejected() {
-        let bad = format!("{MINIMAL}{TOURNEY}bounty = 50.0
-");
+        let bad = format!(
+            "{MINIMAL}{TOURNEY}bounty = 50.0
+"
+        );
         let err = SolveConfig::from_toml_str(&bad).unwrap_err();
         assert!(err.contains("bounty"), "{err}");
     }
@@ -1149,10 +1087,7 @@ seats = [0, 1]
                 "rule 2: empty payouts",
             ),
             (
-                with(Tournament {
-                    payouts: vec![500.0, 400.0, 300.0, 200.0, 100.0],
-                    ..good.clone()
-                }),
+                with(Tournament { payouts: vec![500.0, 400.0, 300.0, 200.0, 100.0], ..good.clone() }),
                 "5 places but only 3 of the 4 seats still have chips",
                 "rule 2: more places than seats",
             ),
@@ -1160,10 +1095,7 @@ seats = [0, 1]
             // the four listed seats but outside the three that still hold chips, so
             // fourth prize is never awarded while the CSTE scale still divides by it.
             (
-                with(Tournament {
-                    payouts: vec![500.0, 400.0, 300.0, 200.0],
-                    ..good.clone()
-                }),
+                with(Tournament { payouts: vec![500.0, 400.0, 300.0, 200.0], ..good.clone() }),
                 "4 places but only 3 of the 4 seats still have chips",
                 "rule 2: more places than live seats",
             ),
@@ -1183,26 +1115,16 @@ seats = [0, 1]
                 "tournament.seats[1] is 9",
                 "rule 3: seat out of range",
             ),
-            (
-                with(Tournament { seats: [1, 1], ..good.clone() }),
-                "must be different",
-                "rule 3: duplicate seats",
-            ),
+            (with(Tournament { seats: [1, 1], ..good.clone() }), "must be different", "rule 3: duplicate seats"),
             // 4. an in-hand seat shorter than the tree's stack
             (
-                with(Tournament {
-                    stacks: vec![100.0, 60.0, 150.0, 0.0],
-                    ..good.clone()
-                }),
+                with(Tournament { stacks: vec![100.0, 60.0, 150.0, 0.0], ..good.clone() }),
                 "less than effective_stack 100",
                 "rule 4: in-hand seat below effective_stack",
             ),
             // 5. neither in-hand seat equal to it
             (
-                with(Tournament {
-                    stacks: vec![150.0, 250.0, 150.0, 0.0],
-                    ..good.clone()
-                }),
+                with(Tournament { stacks: vec![150.0, 250.0, 150.0, 0.0], ..good.clone() }),
                 "the tree seeds both players from that one scalar",
                 "rule 5: no seat equals effective_stack",
             ),
@@ -1219,7 +1141,7 @@ seats = [0, 1]
                     payouts: vec![600.0, 500.0, 400.0, 300.0, 200.0, 100.0],
                     stacks: {
                         let mut v = vec![100.0, 250.0];
-                        v.extend(std::iter::repeat(150.0).take(14));
+                        v.extend(std::iter::repeat_n(150.0, 14));
                         v
                     },
                     ..good.clone()
@@ -1239,7 +1161,7 @@ seats = [0, 1]
             payouts: (0..10).map(|i| 100.0 - i as f64 * 5.0).collect(),
             stacks: {
                 let mut v = vec![100.0, 250.0];
-                v.extend(std::iter::repeat(150.0).take(8));
+                v.extend(std::iter::repeat_n(150.0, 8));
                 v
             },
             ..good.clone()

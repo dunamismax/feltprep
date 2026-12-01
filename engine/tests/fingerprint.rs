@@ -36,7 +36,7 @@
 use std::time::Instant;
 
 use engine::cfr::{DcfrParams, Solver, StorageMode};
-use engine::config::{SolveConfig, Sizings};
+use engine::config::{Sizings, SolveConfig};
 use engine::game::{Game, NodeInfo};
 use engine::games::akq::Akq;
 use engine::games::kuhn::Kuhn;
@@ -137,12 +137,7 @@ fn check<G: Game>(name: &str, s: &Solver<G>, iters: u64, want: Pin, wall: std::t
     assert_eq!(got.fp, want.fp, "{name}: average strategies moved");
     assert_eq!(got.ev0, want.ev0, "{name}: EV(0) moved: {ev0:.9} vs {:.9}", f32::from_bits(want.ev0));
     assert_eq!(got.ev1, want.ev1, "{name}: EV(1) moved: {ev1:.9} vs {:.9}", f32::from_bits(want.ev1));
-    assert_eq!(
-        got.expl, want.expl,
-        "{name}: exploitability moved: {:.9} vs {:.9}",
-        e.chips,
-        f32::from_bits(want.expl)
-    );
+    assert_eq!(got.expl, want.expl, "{name}: exploitability moved: {:.9} vs {:.9}", e.chips, f32::from_bits(want.expl));
 }
 
 // =====================================================================

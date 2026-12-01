@@ -4,9 +4,7 @@
 pub type Card = u8;
 
 pub const NUM_CARDS: usize = 52;
-pub const RANK_CHARS: [char; 13] = [
-    '2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A',
-];
+pub const RANK_CHARS: [char; 13] = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A'];
 pub const SUIT_CHARS: [char; 4] = ['c', 'd', 'h', 's'];
 
 #[inline(always)]
@@ -61,11 +59,8 @@ pub fn card_to_string(c: Card) -> String {
 
 /// Parses "As Kd", "AsKd", or "As,Kd". Rejects duplicates.
 pub fn parse_cards(s: &str) -> Result<Vec<Card>, String> {
-    let cleaned: String = s
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .collect();
-    if cleaned.len() % 2 != 0 {
+    let cleaned: String = s.chars().filter(|c| !c.is_whitespace() && *c != ',').collect();
+    if !cleaned.len().is_multiple_of(2) {
         return Err(format!("bad card string {s:?}: odd character count"));
     }
     let mut out = Vec::with_capacity(cleaned.len() / 2);
@@ -83,11 +78,7 @@ pub fn parse_cards(s: &str) -> Result<Vec<Card>, String> {
 }
 
 pub fn cards_to_string(cards: &[Card]) -> String {
-    cards
-        .iter()
-        .map(|&c| card_to_string(c))
-        .collect::<Vec<_>>()
-        .join(" ")
+    cards.iter().map(|&c| card_to_string(c)).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

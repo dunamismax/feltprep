@@ -1550,9 +1550,7 @@ mod tests {
         let root_actions = view.num_actions(0).unwrap();
         assert_eq!(root_actions, 2); // check, bet
         let mut always_check = vec![0.0f32; root_actions * root_combos];
-        for i in 0..root_combos {
-            always_check[i] = 1.0; // action 0 = check
-        }
+        always_check[..root_combos].fill(1.0); // action 0 = check
         let exploit = view.max_exploit(1, &[(0, always_check)]).unwrap();
         assert!(exploit.br_ev >= exploit.base_ev - 1e-5);
         assert!(exploit.exploit_gain >= -1e-5);

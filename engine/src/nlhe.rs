@@ -337,10 +337,7 @@ impl NlheGame {
             let node: &Node = tree.node(idx);
             match &node.kind {
                 NodeKind::Decision { player, actions } => {
-                    info[idx as usize] = NodeInfo::Decision {
-                        player: *player,
-                        num_actions: actions.len(),
-                    };
+                    info[idx as usize] = NodeInfo::Decision { player: *player, num_actions: actions.len() };
                     for a in actions {
                         stack.push((a.child, b));
                     }
@@ -366,9 +363,7 @@ impl NlheGame {
                         outcomes.push((card as Card, child));
                         stack.push((child, child_board));
                     }
-                    info[idx as usize] = NodeInfo::Chance {
-                        num_outcomes: outcomes.len(),
-                    };
+                    info[idx as usize] = NodeInfo::Chance { num_outcomes: outcomes.len() };
                     node_aux[idx as usize] = chance.len() as u32;
                     // CONDITIONAL deal weight: `1/(outcomes - 4)`, not `1/outcomes`.
                     // Every compatible pair holds four cards that are not on the board,
@@ -379,11 +374,7 @@ impl NlheGame {
                     // same number at two different depths, so terminals above and below a
                     // chance node end up on different scales. See
                     // `one_compatible_pair_accumulates_exactly_one_unit_of_runout_mass`.
-                    chance.push(ChanceData {
-                        board: b,
-                        weight: 1.0 / (outcomes.len() - 4) as f32,
-                        outcomes,
-                    });
+                    chance.push(ChanceData { board: b, weight: 1.0 / (outcomes.len() - 4) as f32, outcomes });
                 }
                 NodeKind::Terminal(t) => {
                     info[idx as usize] = NodeInfo::Terminal;
@@ -410,19 +401,11 @@ impl NlheGame {
                 }
                 let ranks = if cards_on_board.len() == 5 {
                     let b5: [Card; 5] = cards_on_board[..5].try_into().expect("5 cards");
-                    [
-                        Some(SortedRanks::new(&b5, &hands[0])),
-                        Some(SortedRanks::new(&b5, &hands[1])),
-                    ]
+                    [Some(SortedRanks::new(&b5, &hands[0])), Some(SortedRanks::new(&b5, &hands[1]))]
                 } else {
                     [None, None]
                 };
-                BoardData {
-                    board: cards_on_board,
-                    hands,
-                    indices,
-                    ranks,
-                }
+                BoardData { board: cards_on_board, hands, indices, ranks }
             })
             .collect();
 
@@ -456,18 +439,8 @@ impl NlheGame {
         // correction: the conditional deal weights above give every pair exactly one
         // unit of chance mass, whatever the board length.
         let mut compat = vec![0.0f32; root_hands[0].len()];
-        terminal::fold_ev(
-            &root_hands[0],
-            &root_hands[1],
-            &root_weights[1],
-            1.0,
-            &mut compat,
-        );
-        let joint: f64 = root_weights[0]
-            .iter()
-            .zip(&compat)
-            .map(|(&w, &m)| w as f64 * m as f64)
-            .sum();
+        terminal::fold_ev(&root_hands[0], &root_hands[1], &root_weights[1], 1.0, &mut compat);
+        let joint: f64 = root_weights[0].iter().zip(&compat).map(|(&w, &m)| w as f64 * m as f64).sum();
         let normalizer = joint as f32;
 
         // --- node locks ------------------------------------------------------------
@@ -479,17 +452,12 @@ impl NlheGame {
             lock_at = vec![NONE; n];
             for (i, lock) in cfg.locks.iter().enumerate() {
                 let tag = format!("locks[{i}] (line {:?})", lock.line);
-                let (node, num_actions) =
-                    tree.resolve_lock(lock).map_err(|e| format!("{tag}: {e}"))?;
+                let (node, num_actions) = tree.resolve_lock(lock).map_err(|e| format!("{tag}: {e}"))?;
                 if lock_at[node as usize] != NONE {
                     return Err(format!("{tag}: node {node} is already locked by an earlier entry"));
                 }
-                let combos = boards[node_board[node as usize] as usize].hands
-                    [lock.player as usize]
-                    .len();
-                let strategy = lock
-                    .expand(num_actions, combos)
-                    .map_err(|e| format!("{tag}: {e}"))?;
+                let combos = boards[node_board[node as usize] as usize].hands[lock.player as usize].len();
+                let strategy = lock.expand(num_actions, combos).map_err(|e| format!("{tag}: {e}"))?;
                 lock_at[node as usize] = locks.len() as u32;
                 locks.push((node, strategy));
             }
@@ -514,13 +482,7 @@ impl NlheGame {
     }
 
     /// Terminal payoffs. See the module docs for both derivations.
-    fn term_data(
-        cfg: &SolveConfig,
-        icm: Option<&Icm>,
-        node: &Node,
-        t: &TreeTerminal,
-        board: u32,
-    ) -> TermData {
+    fn term_data(cfg: &SolveConfig, icm: Option<&Icm>, node: &Node, t: &TreeTerminal, board: u32) -> TermData {
         let pot = node.pot;
         let net = pot - cfg.rake.amount(pot);
         let (win, lose, chop) = match icm {
@@ -672,29 +634,10 @@ impl NlheGame {
         match b.board.len() {
             5 => {
                 if let (Some(hr), Some(or)) = (&b.ranks[h], &b.ranks[o]) {
-                    terminal::showdown_ev_ranked(
-                        hero_hands,
-                        hr,
-                        opp_hands,
-                        or,
-                        opp_reach,
-                        1.0,
-                        0.0,
-                        0.5,
-                        &mut eq_raw,
-                    );
+                    terminal::showdown_ev_ranked(hero_hands, hr, opp_hands, or, opp_reach, 1.0, 0.0, 0.5, &mut eq_raw);
                 } else {
                     let board5: [Card; 5] = b.board.as_slice().try_into().expect("5-card board");
-                    terminal::showdown_ev(
-                        &board5,
-                        hero_hands,
-                        opp_hands,
-                        opp_reach,
-                        1.0,
-                        0.0,
-                        0.5,
-                        &mut eq_raw,
-                    );
+                    terminal::showdown_ev(&board5, hero_hands, opp_hands, opp_reach, 1.0, 0.0, 0.5, &mut eq_raw);
                 }
             }
             4 => {
@@ -852,11 +795,7 @@ impl NlheGame {
                         child_h_idx.clear();
                         child_h_hands.clear();
                         for (slot, &hand) in hero_hands.iter().enumerate() {
-                            if hand.0 != turn
-                                && hand.1 != turn
-                                && hand.0 != river
-                                && hand.1 != river
-                            {
+                            if hand.0 != turn && hand.1 != turn && hand.0 != river && hand.1 != river {
                                 child_h_idx.push(slot);
                                 child_h_hands.push(hand);
                             }
@@ -864,11 +803,7 @@ impl NlheGame {
                         child_o_hands.clear();
                         child_o_reach.clear();
                         for (&hand, &r) in opp_hands.iter().zip(opp_reach) {
-                            if hand.0 != turn
-                                && hand.1 != turn
-                                && hand.0 != river
-                                && hand.1 != river
-                            {
+                            if hand.0 != turn && hand.1 != turn && hand.0 != river && hand.1 != river {
                                 child_o_hands.push(hand);
                                 child_o_reach.push(r * weight);
                             }
@@ -910,15 +845,7 @@ impl NlheGame {
         let root = self.root();
         let hn = self.combo_count(root, hero);
         let mut cfv = vec![0.0f32; hn];
-        br::subtree_values(
-            self,
-            root,
-            hero,
-            profile,
-            self.root_weights(1 - hero),
-            false,
-            &mut cfv,
-        );
+        br::subtree_values(self, root, hero, profile, self.root_weights(1 - hero), false, &mut cfv);
         let mass = self.compatible_mass(root, hero, self.root_weights(1 - hero));
         // Chance mass needs no correction: the conditional deal weights give every pair
         // exactly one unit of runout mass, so the compatible opponent mass is the whole
@@ -982,11 +909,7 @@ impl Game for NlheGame {
         let c = &self.chance[self.node_aux[node as usize] as usize];
         let (card, child) = c.outcomes[outcome];
         let m = &self.maps[&c.board][card as usize];
-        ChanceEdge {
-            child,
-            weight: c.weight,
-            parent_of_child: [&m.0[0], &m.0[1]],
-        }
+        ChanceEdge { child, weight: c.weight, parent_of_child: [&m.0[0], &m.0[1]] }
     }
 
     fn terminal_utility(&self, node: u32, hero: u8, opp_reach: &[f32], out: &mut [f32]) {
@@ -1114,9 +1037,7 @@ mod tests {
         let game = NlheGame::new(cfg).expect("game builds");
         let mut s = Solver::new(game);
         let mut log = Vec::new();
-        s.run(iters, &DcfrParams::default(), report_every, |i, c, p| {
-            log.push((i, c, p))
-        });
+        s.run(iters, &DcfrParams::default(), report_every, |i, c, p| log.push((i, c, p)));
         (s, log)
     }
 
@@ -1133,27 +1054,25 @@ mod tests {
 
     fn action(g: &NlheGame, node: u32, want: ActionLabel) -> u32 {
         match &g.tree().node(node).kind {
-            NodeKind::Decision { actions, .. } => actions
-                .iter()
-                .find(|a| a.label == want)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "no {want:?} at node {node}; have {:?}",
-                        actions.iter().map(|a| a.label).collect::<Vec<_>>()
-                    )
-                })
-                .child,
+            NodeKind::Decision { actions, .. } => {
+                actions
+                    .iter()
+                    .find(|a| a.label == want)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "no {want:?} at node {node}; have {:?}",
+                            actions.iter().map(|a| a.label).collect::<Vec<_>>()
+                        )
+                    })
+                    .child
+            }
             other => panic!("node {node} is not a decision: {other:?}"),
         }
     }
 
     /// Mean of `strategy[action]` over the combos named by `slots`, weight 1 each.
     fn freq(strategy: &[f32], n_combo: usize, action: usize, slots: &[usize]) -> f32 {
-        slots
-            .iter()
-            .map(|&i| strategy[action * n_combo + i])
-            .sum::<f32>()
-            / slots.len() as f32
+        slots.iter().map(|&i| strategy[action * n_combo + i]).sum::<f32>() / slots.len() as f32
     }
 
     fn slots_for(g: &NlheGame, player: u8, tokens: &[&str]) -> Vec<usize> {
@@ -1161,13 +1080,9 @@ mod tests {
     }
 
     const KK: [&str; 3] = ["KcKd", "KcKh", "KdKh"];
-    const AIR: [&str; 8] = [
-        "Ac4c", "Ad4d", "Ah4h", "As4s", "Ac5c", "Ad5d", "Ah5h", "As5s",
-    ];
-    const BLUFFCATCH: [&str; 12] = [
-        "TcTd", "TcTh", "TcTs", "TdTh", "TdTs", "ThTs", "JcJd", "JcJh", "JcJs", "JdJh", "JdJs",
-        "JhJs",
-    ];
+    const AIR: [&str; 8] = ["Ac4c", "Ad4d", "Ah4h", "As4s", "Ac5c", "Ad5d", "Ah5h", "As5s"];
+    const BLUFFCATCH: [&str; 12] =
+        ["TcTd", "TcTh", "TcTs", "TdTh", "TdTs", "ThTs", "JcJd", "JcJh", "JcJs", "JdJh", "JdJs", "JhJs"];
 
     #[test]
     fn milestone3_tree_and_ranges_are_the_spot_we_designed() {
@@ -1176,10 +1091,7 @@ mod tests {
         assert_eq!(g.combo_count(0, 1), 12, "IP: TT + JJ");
         assert_eq!(g.num_boards(), 1, "a river tree deals no cards");
         assert_eq!(g.chance_map_bytes(), 0, "a river tree has no chance maps");
-        assert_eq!(
-            g.tree().counts(),
-            NodeCounts { decision: 4, chance: 0, fold: 2, showdown: 3, total: 9 }
-        );
+        assert_eq!(g.tree().counts(), NodeCounts { decision: 4, chance: 0, fold: 2, showdown: 3, total: 9 });
         assert_eq!(g.board_at(0).len(), 5);
         assert_eq!(cards::cards_to_string(g.board_at(0)), M3_BOARD);
 
@@ -1202,11 +1114,7 @@ mod tests {
         for (i, chips, pct) in &log {
             println!("m3 iter {i:>6}  exploitability {chips:.9} chips  {pct:.6}% of pot");
         }
-        println!(
-            "m3 MEASURED wall time: {:?} for 20000 iters + {} exploitability reports",
-            wall,
-            log.len()
-        );
+        println!("m3 MEASURED wall time: {:?} for 20000 iters + {} exploitability reports", wall, log.len());
 
         let final_pct = log.last().unwrap().2;
         assert!(final_pct < 0.05, "exploitability {final_pct}% of pot is not < 0.05%");
@@ -1269,10 +1177,7 @@ mod tests {
         let bluff_mass = 8.0 * air_bet;
         let bluff_share = bluff_mass / (value_mass + bluff_mass);
         println!("m3 betting range: value {value_mass:.4} bluff {bluff_mass:.4} -> bluff share {bluff_share:.4}");
-        assert!(
-            (bluff_share - 1.0 / 3.0).abs() < 0.03,
-            "bluff share {bluff_share} != 1/3"
-        );
+        assert!((bluff_share - 1.0 / 3.0).abs() < 0.03, "bluff share {bluff_share} != 1/3");
         assert!((air_bet - 0.1875).abs() < 0.03, "air bet freq {air_bet} != 1.5/8");
 
         // IP defends MDF = 1/2 of its bluffcatchers against a pot-size bet.
@@ -1317,28 +1222,18 @@ mod tests {
         );
         let strat = s.average_strategy(0);
         let air_bet_freq = strat[hn + air];
-        assert!(
-            (0.02..0.98).contains(&air_bet_freq),
-            "Ac4c must actually mix to be indifferent, bets {air_bet_freq}"
-        );
+        assert!((0.02..0.98).contains(&air_bet_freq), "Ac4c must actually mix to be indifferent, bets {air_bet_freq}");
         assert!(
             (ev_bet[air] - ev_check[air]).abs() < 0.05,
             "Ac4c EV(bet) {} != EV(check) {}",
             ev_bet[air],
             ev_check[air]
         );
-        assert!(
-            (ev_check[air] + 5.0).abs() < 0.05,
-            "Ac4c check EV {} != the hand-computed -5",
-            ev_check[air]
-        );
+        assert!((ev_check[air] + 5.0).abs() < 0.05, "Ac4c check EV {} != the hand-computed -5", ev_check[air]);
 
         // Value is not indifferent: betting KK is worth 10, checking only 5.
         let kk = slot(g, 0, 0, "KcKd");
-        println!(
-            "m3 OOP KcKd: EV(bet) {:.5}  EV(check) {:.5}  (theory +10 / +5)",
-            ev_bet[kk], ev_check[kk]
-        );
+        println!("m3 OOP KcKd: EV(bet) {:.5}  EV(check) {:.5}  (theory +10 / +5)", ev_bet[kk], ev_check[kk]);
         assert!(ev_bet[kk] > ev_check[kk] + 3.0, "KK must strictly prefer betting");
         assert!((ev_bet[kk] - 10.0).abs() < 0.15, "KK bet EV {} != 10", ev_bet[kk]);
 
@@ -1372,16 +1267,8 @@ mod tests {
              (theory -5.00000 both), mixes call at {call_freq:.4}",
             ev_call[bc], ev_fold[bc]
         );
-        assert!(
-            (0.02..0.98).contains(&call_freq),
-            "TcTd must actually mix to be indifferent, calls {call_freq}"
-        );
-        assert!(
-            (ev_call[bc] - ev_fold[bc]).abs() < 0.05,
-            "TcTd EV(call) {} != EV(fold) {}",
-            ev_call[bc],
-            ev_fold[bc]
-        );
+        assert!((0.02..0.98).contains(&call_freq), "TcTd must actually mix to be indifferent, calls {call_freq}");
+        assert!((ev_call[bc] - ev_fold[bc]).abs() < 0.05, "TcTd EV(call) {} != EV(fold) {}", ev_call[bc], ev_fold[bc]);
         assert!(
             (ev_fold[bc] + 5.0).abs() < 1e-4,
             "folding always forfeits exactly the 5-chip stake, got {}",
@@ -1397,10 +1284,7 @@ mod tests {
         let v1 = s.expected_value(1);
         println!("m3 EV: OOP {v0:.6}  IP {v1:.6}  sum {:.9}  (theory -10/11, +10/11)", v0 + v1);
         assert!((v0 + v1).abs() < 1e-3, "values {v0} + {v1} are not zero-sum");
-        assert!(
-            (v0 - (-10.0 / 11.0)).abs() < 0.03,
-            "OOP value {v0} != the hand-computed -10/11"
-        );
+        assert!((v0 - (-10.0 / 11.0)).abs() < 0.03, "OOP value {v0} != the hand-computed -10/11");
 
         // Pot-share display convention: the two sides sum to the starting pot.
         let (p0, p1) = (g.ev_pot_share(0, v0), g.ev_pot_share(1, v1));
@@ -1538,18 +1422,13 @@ mod tests {
         // 49 turn maps + 49*48 river maps, per player. Counted from the stored groups:
         // one group per board that is dealt from (the flop, and each of the 49 turns).
         assert_eq!(g.maps.len(), 1 + 49, "one map group per board dealt from");
-        let map_entries: usize = g
-            .maps
-            .values()
-            .flat_map(|v| v.iter())
-            .filter(|m| !m.0[0].is_empty() || !m.0[1].is_empty())
-            .count();
+        let map_entries: usize =
+            g.maps.values().flat_map(|v| v.iter()).filter(|m| !m.0[0].is_empty() || !m.0[1].is_empty()).count();
         assert_eq!(map_entries, 49 + 49 * 48, "one map per (board, dealt card)");
 
         // Every chance node with the same parent board hands out the *same* slices.
-        let chance_nodes: Vec<u32> = (0..g.num_nodes() as u32)
-            .filter(|&i| matches!(g.node(i), NodeInfo::Chance { .. }))
-            .collect();
+        let chance_nodes: Vec<u32> =
+            (0..g.num_nodes() as u32).filter(|&i| matches!(g.node(i), NodeInfo::Chance { .. })).collect();
         assert_eq!(chance_nodes.len(), 1 + 49);
         for &c in &chance_nodes {
             let NodeInfo::Chance { num_outcomes } = g.node(c) else { unreachable!() };
@@ -1646,27 +1525,17 @@ mod tests {
         // Joint mass over compatible pairs on one runout mask.
         let mass_on = |extra: u64| -> f64 {
             let live: Vec<Vec<usize>> = (0..2)
-                .map(|p| {
-                    (0..hands[p].len())
-                        .filter(|&k| hand_mask(hands[p][k]) & extra == 0)
-                        .collect()
-                })
+                .map(|p| (0..hands[p].len()).filter(|&k| hand_mask(hands[p][k]) & extra == 0).collect())
                 .collect();
             let h0: Vec<Hand> = live[0].iter().map(|&k| hands[0][k]).collect();
             let h1: Vec<Hand> = live[1].iter().map(|&k| hands[1][k]).collect();
             let r1: Vec<f32> = live[1].iter().map(|&k| w[1][k]).collect();
             let mut compat = vec![0.0f32; h0.len()];
             terminal::fold_ev(&h0, &h1, &r1, 1.0, &mut compat);
-            live[0]
-                .iter()
-                .zip(&compat)
-                .map(|(&k, &m)| w[0][k] as f64 * m as f64)
-                .sum()
+            live[0].iter().zip(&compat).map(|(&k, &m)| w[0][k] as f64 * m as f64).sum()
         };
 
-        let deck: Vec<Card> = (0..NUM_CARDS as Card)
-            .filter(|&c| base & cards::card_mask(c) == 0)
-            .collect();
+        let deck: Vec<Card> = (0..NUM_CARDS as Card).filter(|&c| base & cards::card_mask(c) == 0).collect();
         let brute: f64 = match board.len() {
             5 => mass_on(0),
             4 => {
@@ -1680,11 +1549,7 @@ mod tests {
                     .map(|&t| {
                         let tm = cards::card_mask(t);
                         pt * pr
-                            * deck
-                                .iter()
-                                .filter(|&&r| r != t)
-                                .map(|&r| mass_on(tm | cards::card_mask(r)))
-                                .sum::<f64>()
+                            * deck.iter().filter(|&&r| r != t).map(|&r| mass_on(tm | cards::card_mask(r))).sum::<f64>()
                     })
                     .sum()
             }
@@ -1697,10 +1562,7 @@ mod tests {
             board.len(),
             (got - brute).abs() / brute
         );
-        assert!(
-            (got - brute).abs() / brute < 1e-5,
-            "normalizer {got} != enumerated {brute}"
-        );
+        assert!((got - brute).abs() / brute < 1e-5, "normalizer {got} != enumerated {brute}");
     }
 
     // =====================================================================
@@ -1750,10 +1612,7 @@ mod tests {
             assert_eq!((g.combo_count(0, 0), g.combo_count(0, 1)), (1, 1));
 
             let (v0, v1) = (s.expected_value(0), s.expected_value(1));
-            println!(
-                "royal on {board:>14}: EV(OOP) {v0:.6}  EV(IP) {v1:.6}  sum {:.9}  (theory +5/-5)",
-                v0 + v1
-            );
+            println!("royal on {board:>14}: EV(OOP) {v0:.6}  EV(IP) {v1:.6}  sum {:.9}  (theory +5/-5)", v0 + v1);
             assert!((v0 - 5.0).abs() < 1e-3, "{board}: OOP EV {v0} != +5, half the pot");
             assert!((v0 + v1).abs() < 1e-3, "{board}: not zero-sum: {v0} + {v1}");
 
@@ -1841,9 +1700,8 @@ mod tests {
     fn every_terminal_is_zero_sum_per_combo_pair() {
         let cfg = milestone3_cfg();
         let g = NlheGame::new(&cfg).expect("builds");
-        let terminals: Vec<u32> = (0..g.num_nodes() as u32)
-            .filter(|&i| matches!(g.node(i), NodeInfo::Terminal))
-            .collect();
+        let terminals: Vec<u32> =
+            (0..g.num_nodes() as u32).filter(|&i| matches!(g.node(i), NodeInfo::Terminal)).collect();
         assert_eq!(terminals.len(), 5);
 
         for &t in &terminals {
@@ -1859,12 +1717,7 @@ mod tests {
                     reach0[i] = 1.0;
                     let mut u1 = vec![0.0f32; n1];
                     g.terminal_utility(t, 1, &reach0, &mut u1);
-                    assert!(
-                        (u0[i] + u1[j]).abs() < 1e-4,
-                        "terminal {t} pair ({i},{j}): {} + {} != 0",
-                        u0[i],
-                        u1[j]
-                    );
+                    assert!((u0[i] + u1[j]).abs() < 1e-4, "terminal {t} pair ({i},{j}): {} + {} != 0", u0[i], u1[j]);
                 }
             }
         }
@@ -1890,12 +1743,7 @@ mod tests {
             let mut u1 = vec![0.0f32; n1];
             g.terminal_utility(t, 0, &reach1, &mut u0);
             g.terminal_utility(t, 1, &reach0, &mut u1);
-            assert!(
-                (u0[0] + u1[0] + rake as f32).abs() < 1e-4,
-                "terminal {t}: {} + {} != -rake {rake}",
-                u0[0],
-                u1[0]
-            );
+            assert!((u0[0] + u1[0] + rake as f32).abs() < 1e-4, "terminal {t}: {} + {} != -rake {rake}", u0[0], u1[0]);
         }
 
         // Raked solve: exploitability is measured against a floor of -expected rake, so
@@ -1945,14 +1793,8 @@ mod tests {
         let mut solver = crate::cfr::Solver::new(g);
         solver.run(50, &crate::cfr::DcfrParams::default(), 0, |_, _, _| {});
         for hero in 0..2u8 {
-            let evs = solver
-                .game()
-                .root_combo_evs(hero, &solver.average());
-            let mass = solver.game().compatible_mass(
-                0,
-                hero,
-                solver.game().root_weights(1 - hero),
-            );
+            let evs = solver.game().root_combo_evs(hero, &solver.average());
+            let mass = solver.game().compatible_mass(0, hero, solver.game().root_weights(1 - hero));
             let w = solver.game().root_weights(hero);
             let (mut num, mut den) = (0.0f64, 0.0f64);
             for i in 0..evs.len() {
@@ -1961,10 +1803,7 @@ mod tests {
             }
             let mean = (num / den) as f32;
             let ev = solver.expected_value(hero);
-            assert!(
-                (mean - ev).abs() < 2e-3,
-                "player {hero}: weighted mean of per-combo EVs {mean} != range EV {ev}"
-            );
+            assert!((mean - ev).abs() < 2e-3, "player {hero}: weighted mean of per-combo EVs {mean} != range EV {ev}");
         }
     }
 
@@ -1989,9 +1828,7 @@ mod tests {
     /// permits it and the shipped `bubble.toml` fixture is shaped this way, so the
     /// leakage invariant has to hold here too -- and it is here that the pair sum turns
     /// positive, because a hand seat 0 wins pulls the two stacks *together*.
-    const COVERING: [f64; 10] = [
-        1500.0, 2400.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0,
-    ];
+    const COVERING: [f64; 10] = [1500.0, 2400.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0];
     /// A standard 10-man SNG ladder: the bubble is seat 4.
     const TOP_HEAVY: [f64; 3] = [500.0, 300.0, 200.0];
     /// Seven equal prizes out of ten seats: a satellite, where surviving is
@@ -2007,9 +1844,8 @@ mod tests {
     /// this curve is not pinned as if it were; what is pinned is the shape and the
     /// magnitude, to 2%. If a change moves it, the change moved the ICM payoff map.
     const CURVE: [f32; 20] = [
-        0.102616, 0.066776, 0.028905, 0.061686, 0.047737, 0.043317, 0.028395, 0.012058,
-        0.011430, 0.024952, 0.017841, 0.005245, 0.023282, 0.008537, 0.006163, 0.010473,
-        0.010642, 0.010539, 0.008914, 0.005733,
+        0.102616, 0.066776, 0.028905, 0.061686, 0.047737, 0.043317, 0.028395, 0.012058, 0.011430, 0.024952, 0.017841,
+        0.005245, 0.023282, 0.008537, 0.006163, 0.010473, 0.010642, 0.010539, 0.008914, 0.005733,
     ];
 
     fn bubble_cfg() -> SolveConfig {
@@ -2033,21 +1869,17 @@ mod tests {
 
     fn with_table(payouts: &[f64], stacks: &[f64]) -> SolveConfig {
         let mut cfg = bubble_cfg();
-        cfg.tournament = Some(crate::config::Tournament {
-            payouts: payouts.to_vec(),
-            stacks: stacks.to_vec(),
-            seats: [0, 1],
-        });
+        cfg.tournament =
+            Some(crate::config::Tournament { payouts: payouts.to_vec(), stacks: stacks.to_vec(), seats: [0, 1] });
         cfg
     }
 
     /// Index of an action within its node's list, for indexing a strategy array.
     fn action_index(g: &NlheGame, node: u32, want: ActionLabel) -> usize {
         match &g.tree().node(node).kind {
-            NodeKind::Decision { actions, .. } => actions
-                .iter()
-                .position(|a| a.label == want)
-                .unwrap_or_else(|| panic!("no {want:?} at node {node}")),
+            NodeKind::Decision { actions, .. } => {
+                actions.iter().position(|a| a.label == want).unwrap_or_else(|| panic!("no {want:?} at node {node}"))
+            }
             other => panic!("node {node} is not a decision: {other:?}"),
         }
     }
@@ -2102,12 +1934,7 @@ mod tests {
             a.expected_value(0)
         );
         assert!(worst < 1e-4, "strategies moved by {worst}");
-        assert!(
-            (rb.chips - ra.chips).abs() < 1e-4,
-            "NashConv {} vs exploitability {}",
-            rb.chips,
-            ra.chips
-        );
+        assert!((rb.chips - ra.chips).abs() < 1e-4, "NashConv {} vs exploitability {}", rb.chips, ra.chips);
     }
 
     /// The invariant that replaces zero-sum. Chips moving between two seats changes
@@ -2126,16 +1953,14 @@ mod tests {
     /// covering one is required to produce both signs.
     #[test]
     fn icm_leakage_varies_with_the_chips_that_moved() {
-        for (label, stacks, want_both_signs) in [
-            ("even table", T_STACKS.to_vec(), false),
-            ("seat 1 covers seat 0", COVERING.to_vec(), true),
-        ] {
+        for (label, stacks, want_both_signs) in
+            [("even table", T_STACKS.to_vec(), false), ("seat 1 covers seat 0", COVERING.to_vec(), true)]
+        {
             let cfg = with_table(&TOP_HEAVY, &stacks);
             let g = NlheGame::new(&cfg).expect("builds");
             let scale = (stacks.iter().sum::<f64>() + 300.0) / TOP_HEAVY.iter().sum::<f64>();
-            let terminals: Vec<u32> = (0..g.num_nodes() as u32)
-                .filter(|&i| matches!(g.node(i), NodeInfo::Terminal))
-                .collect();
+            let terminals: Vec<u32> =
+                (0..g.num_nodes() as u32).filter(|&i| matches!(g.node(i), NodeInfo::Terminal)).collect();
             assert_eq!(terminals.len(), 5, "two folds and three showdowns");
 
             let mut per_terminal = Vec::new();
@@ -2296,10 +2121,7 @@ mod tests {
         );
         for (p, &mid) in midpoint.iter().enumerate() {
             let margin = t.chop[p] - mid;
-            println!(
-                "  player {p}: chop {:+.6} vs midpoint {mid:+.6}, margin {margin:+.6} CSTE",
-                t.chop[p]
-            );
+            println!("  player {p}: chop {:+.6} vs midpoint {mid:+.6}, margin {margin:+.6} CSTE", t.chop[p]);
             assert!(
                 t.chop[p].abs() < 1e-3,
                 "player {p}: a split pot moves no chips, so it must pay ~0, got {}",
@@ -2372,10 +2194,7 @@ mod tests {
         );
         let ip_pct = 100.0 * outside.gain[1] / pot;
         println!("  IP's own gain is {ip_pct:.3}% of pot");
-        assert!(
-            ip_pct > 5.0,
-            "IP folds every shove and `gain` only calls it {ip_pct}% of pot"
-        );
+        assert!(ip_pct > 5.0, "IP folds every shove and `gain` only calls it {ip_pct}% of pot");
     }
 
     /// In the chip game `gain` is the best-response value itself, bit for bit, and the
@@ -2388,11 +2207,7 @@ mod tests {
             let r = s.exploitability();
             assert!(s.game().zero_sum(), "{name}: a chip game is zero-sum");
             assert_eq!(r.gain, r.br, "{name}: gain must be br exactly");
-            assert_eq!(
-                r.gain[0] + r.gain[1],
-                r.chips,
-                "{name}: gain must sum to the reported figure"
-            );
+            assert_eq!(r.gain[0] + r.gain[1], r.chips, "{name}: gain must sum to the reported figure");
             println!("{name}: br {:?} gain {:?} chips {:.9}", r.br, r.gain, r.chips);
         }
     }
@@ -2405,9 +2220,7 @@ mod tests {
         let cfg = with_payouts(&TOP_HEAVY);
         let g = NlheGame::new(&cfg).expect("builds");
         let nodes = g.num_nodes();
-        let terms = (0..g.num_nodes() as u32)
-            .filter(|&i| matches!(g.node(i), NodeInfo::Terminal))
-            .count();
+        let terms = (0..g.num_nodes() as u32).filter(|&i| matches!(g.node(i), NodeInfo::Terminal)).count();
         let (s, log) = solve(&cfg, 20_000, 1_000);
         println!(
             "bubble NashConv curve: {nodes} nodes ({terms} terminal), root combos {}v{}, \
@@ -2433,10 +2246,7 @@ mod tests {
         let first = log.first().expect("a report").1;
         let last = log.last().expect("a report").1;
         assert!(last > 0.0, "NashConv is a non-negative quantity, got {last}");
-        assert!(
-            last < first / 5.0,
-            "NashConv {last} is not 5x below its first report {first}"
-        );
+        assert!(last < first / 5.0, "NashConv {last} is not 5x below its first report {first}");
         let r = s.exploitability();
         assert!(r.pct_of_pot < 0.5, "final NashConv {}% of pot", r.pct_of_pot);
     }
@@ -2449,18 +2259,12 @@ mod tests {
         let g = chip.game();
         for hero in 0..2u8 {
             let ev = chip.expected_value(hero);
-            assert_eq!(
-                g.ev_pot_share(hero, ev),
-                ev + (g.config().starting_pot * 0.5) as f32,
-                "chip path unchanged"
-            );
+            assert_eq!(g.ev_pot_share(hero, ev), ev + (g.config().starting_pot * 0.5) as f32, "chip path unchanged");
         }
 
         let (icm_solve, _) = solve(&with_payouts(&TOP_HEAVY), 500, 0);
         let g = icm_solve.game();
-        let shares: Vec<f32> = (0..2u8)
-            .map(|h| g.ev_pot_share(h, icm_solve.expected_value(h)))
-            .collect();
+        let shares: Vec<f32> = (0..2u8).map(|h| g.ev_pot_share(h, icm_solve.expected_value(h))).collect();
         // Each seat starts the hand worth roughly a tenth of the 1000-unit prize pool;
         // in CSTE that is 100 * scale.
         let scale = T_CHIPS / TOP_HEAVY.iter().sum::<f64>();
@@ -2471,19 +2275,14 @@ mod tests {
             shares[0], shares[1]
         );
         for (h, &v) in shares.iter().enumerate() {
-            assert!(
-                (v as f64 - flat).abs() < 400.0,
-                "seat {h} is worth {v} CSTE, nowhere near a live seat's {flat}"
-            );
+            assert!((v as f64 - flat).abs() < 400.0, "seat {h} is worth {v} CSTE, nowhere near a live seat's {flat}");
         }
     }
 
     #[test]
     fn board_at_a_chance_node_is_the_board_before_its_own_deal() {
         let g = NlheGame::new(&flop_checkdown_cfg("TT+", "99+")).expect("builds");
-        let turn_chance = (0..g.num_nodes() as u32)
-            .find(|&i| matches!(g.node(i), NodeInfo::Chance { .. }))
-            .unwrap();
+        let turn_chance = (0..g.num_nodes() as u32).find(|&i| matches!(g.node(i), NodeInfo::Chance { .. })).unwrap();
         assert_eq!(g.board_at(turn_chance).len(), 3);
         let e = g.chance_outcome(turn_chance, 0);
         assert_eq!(g.board_at(e.child).len(), 4);

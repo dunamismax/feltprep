@@ -293,23 +293,11 @@ impl Fast {
                 }
             }
         }
-        Fast {
-            b: Acc::new(b),
-            c: Acc::new(c),
-            s: Acc::new(s),
-            rows,
-            live_cards: Vec::with_capacity(NUM_CARDS),
-        }
+        Fast { b: Acc::new(b), c: Acc::new(c), s: Acc::new(s), rows, live_cards: Vec::with_capacity(NUM_CARDS) }
     }
 
     /// `hero` must be ascending by rank; `out` is written in the caller's order.
-    fn run(
-        &mut self,
-        hero: &[(usize, Hand, u32)],
-        coef: &[[f64; 3]; 3],
-        sab: Sabotage,
-        out: &mut [f64],
-    ) {
+    fn run(&mut self, hero: &[(usize, Hand, u32)], coef: &[[f64; 3]; 3], sab: Sabotage, out: &mut [f64]) {
         self.b.reset();
         self.c.reset();
         self.s.reset();
@@ -338,18 +326,9 @@ impl Fast {
                 let (a, bb) = (h.0 as usize, h.1 as usize);
                 let iab = self.rows[a * NUM_CARDS + bb] as usize;
 
-                let db = classes(add3(
-                    sub3(sub3(self.b.tot, self.b.card[a]), self.b.card[bb]),
-                    self.b.combo[iab],
-                ));
-                let dc = classes(add3(
-                    sub3(sub3(self.c.tot, self.c.card[a]), self.c.card[bb]),
-                    self.c.combo[iab],
-                ));
-                let same = classes(add3(
-                    sub3(sub3(self.s.tot, self.s.card[a]), self.s.card[bb]),
-                    self.s.combo[iab],
-                ));
+                let db = classes(add3(sub3(sub3(self.b.tot, self.b.card[a]), self.b.card[bb]), self.b.combo[iab]));
+                let dc = classes(add3(sub3(sub3(self.c.tot, self.c.card[a]), self.c.card[bb]), self.c.combo[iab]));
+                let same = classes(add3(sub3(sub3(self.s.tot, self.s.card[a]), self.s.card[bb]), self.s.combo[iab]));
 
                 let mut ov = [[0.0f64; 3]; 3];
                 if sab != Sabotage::NoOverlap {
@@ -359,14 +338,8 @@ impl Fast {
                             continue;
                         }
                         let (ia, ib) = (self.rows[ra + x] as usize, self.rows[rb + x] as usize);
-                        let bl = classes(sub3(
-                            sub3(self.b.card[x], self.b.combo[ia]),
-                            self.b.combo[ib],
-                        ));
-                        let cl = classes(sub3(
-                            sub3(self.c.card[x], self.c.combo[ia]),
-                            self.c.combo[ib],
-                        ));
+                        let bl = classes(sub3(sub3(self.b.card[x], self.b.combo[ia]), self.b.combo[ib]));
+                        let cl = classes(sub3(sub3(self.c.card[x], self.c.combo[ia]), self.c.combo[ib]));
                         for i in 0..3 {
                             for j in 0..3 {
                                 ov[i][j] += bl[i] * cl[j];
@@ -434,13 +407,7 @@ fn build_items(hands: &[Hand], w: &[f64], board: &[Card; 5]) -> Vec<Item> {
 }
 
 /// Combos held by both opponents, carrying the product of the two reaches.
-fn shared_items(
-    vb: &[Hand],
-    wb: &[f64],
-    vc: &[Hand],
-    wc: &[f64],
-    board: &[Card; 5],
-) -> Vec<Item> {
+fn shared_items(vb: &[Hand], wb: &[f64], vc: &[Hand], wc: &[f64], board: &[Card; 5]) -> Vec<Item> {
     let mut cw = vec![0.0f64; NUM_COMBOS];
     let mut have = vec![false; NUM_COMBOS];
     for (&h, &w) in vc.iter().zip(wc) {
@@ -452,24 +419,14 @@ fn shared_items(
     for (&h, &w) in vb.iter().zip(wb) {
         let i = combo_index(h.0, h.1);
         if have[i] {
-            out.push(Item {
-                c0: h.0 as usize,
-                c1: h.1 as usize,
-                ci: i,
-                w: w * cw[i],
-                r: hand_rank(board, h),
-            });
+            out.push(Item { c0: h.0 as usize, c1: h.1 as usize, ci: i, w: w * cw[i], r: hand_rank(board, h) });
         }
     }
     out
 }
 
 fn sorted_hero(hero: &[Hand], board: &[Card; 5]) -> Vec<(usize, Hand, u32)> {
-    let mut v: Vec<(usize, Hand, u32)> = hero
-        .iter()
-        .enumerate()
-        .map(|(i, &h)| (i, h, hand_rank(board, h)))
-        .collect();
+    let mut v: Vec<(usize, Hand, u32)> = hero.iter().enumerate().map(|(i, &h)| (i, h, hand_rank(board, h))).collect();
     v.sort_by_key(|t| t.2);
     v
 }
@@ -605,12 +562,8 @@ fn gen_case(state: &mut u64, case: usize) -> Case {
     let vb = subset(state, &pool);
     let vc = subset(state, &pool);
     // Some zero weights, so blocked and dead combos both occur.
-    let wb: Vec<f64> = (0..vb.len())
-        .map(|_| if pick(state, 8) == 0 { 0.0 } else { unit(state) })
-        .collect();
-    let wc: Vec<f64> = (0..vc.len())
-        .map(|_| if pick(state, 8) == 0 { 0.0 } else { unit(state) })
-        .collect();
+    let wb: Vec<f64> = (0..vb.len()).map(|_| if pick(state, 8) == 0 { 0.0 } else { unit(state) }).collect();
+    let wc: Vec<f64> = (0..vc.len()).map(|_| if pick(state, 8) == 0 { 0.0 } else { unit(state) }).collect();
 
     // One main pot plus one side-pot layer. Rotate which seat is the short
     // all-in, so hero is sometimes eligible for the side pot and sometimes not.
@@ -619,25 +572,10 @@ fn gen_case(state: &mut u64, case: usize) -> Case {
     let short = case % 3;
     let mut elig = [true; 3];
     elig[short] = false;
-    let layers = vec![
-        Layer { amount: main, eligible: [true; 3] },
-        Layer { amount: side, eligible: elig },
-    ];
+    let layers = vec![Layer { amount: main, eligible: [true; 3] }, Layer { amount: side, eligible: elig }];
     let stake = 5.0 + unit(state) * 25.0;
 
-    Case {
-        board,
-        hero,
-        vb,
-        wb,
-        vc,
-        wc,
-        layers,
-        stake,
-        pool: pool.len(),
-        tie_groups,
-        max_tie,
-    }
+    Case { board, hero, vb, wb, vc, wc, layers, stake, pool: pool.len(), tie_groups, max_tie }
 }
 
 // ---------------------------------------------------------------------------
@@ -691,9 +629,7 @@ fn oracle_gate(cases: usize) -> bool {
         }
 
         let mut want = vec![0.0f64; c.hero.len()];
-        let n = naive(
-            &c.board, &c.hero, &c.vb, &c.wb, &c.vc, &c.wc, &c.layers, c.stake, &mut want,
-        );
+        let n = naive(&c.board, &c.hero, &c.vb, &c.wb, &c.vc, &c.wc, &c.layers, c.stake, &mut want);
         triples += n.triples;
         chop3 += n.chop3;
         chop2 += n.chop2;
@@ -793,10 +729,8 @@ fn constant_gate() -> f64 {
     let w: Vec<f64> = (0..n).map(|_| unit(&mut state)).collect();
     let wf: Vec<f32> = w.iter().map(|&x| x as f32).collect();
 
-    let layers = vec![
-        Layer { amount: 100.0, eligible: [true; 3] },
-        Layer { amount: 40.0, eligible: [true, true, false] },
-    ];
+    let layers =
+        vec![Layer { amount: 100.0, eligible: [true; 3] }, Layer { amount: 40.0, eligible: [true, true, false] }];
     let coef = coef_table(&layers, 12.0);
 
     let mut f = Fast::new(
@@ -877,10 +811,8 @@ fn constant_gate_red(width: usize) -> (f64, f64) {
     let w: Vec<f64> = (0..n).map(|_| unit(&mut state)).collect();
     let wf: Vec<f32> = w.iter().map(|&x| x as f32).collect();
 
-    let layers = vec![
-        Layer { amount: 100.0, eligible: [true; 3] },
-        Layer { amount: 40.0, eligible: [true, true, false] },
-    ];
+    let layers =
+        vec![Layer { amount: 100.0, eligible: [true; 3] }, Layer { amount: 40.0, eligible: [true, true, false] }];
     let coef = coef_table(&layers, 12.0);
     let mut f = Fast::new(
         build_items(&hands, &w, &board),

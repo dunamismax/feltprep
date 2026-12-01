@@ -114,11 +114,7 @@ impl Game for Akq {
         match node {
             1 => Self::showdown(self.pot / 2.0, opp_reach, out),
             // player 0 folded: player 1 takes the dead pot, player 0 loses its half.
-            3 => Self::fold(
-                if hero == 0 { -self.pot / 2.0 } else { self.pot / 2.0 },
-                opp_reach,
-                out,
-            ),
+            3 => Self::fold(if hero == 0 { -self.pot / 2.0 } else { self.pot / 2.0 }, opp_reach, out),
             4 => Self::showdown(self.pot / 2.0 + self.bet, opp_reach, out),
             _ => unreachable!("akq node {node} is not terminal"),
         }
@@ -231,7 +227,12 @@ mod tests {
         let call = |card: usize| n2[3 + card];
         println!(
             "akq P={p} B={b_size} solved: bet Q {:.4} K {:.4} A {:.4} | call Q {:.4} K {:.4} A {:.4}",
-            bet(Q), bet(K), bet(A), call(Q), call(K), call(A)
+            bet(Q),
+            bet(K),
+            bet(A),
+            call(Q),
+            call(K),
+            call(A)
         );
 
         // pure parts
@@ -255,40 +256,22 @@ mod tests {
             // the two textbook ratios the closed form implies
             let ratio = b / (b + bet(A));
             let want_ratio = b_size / (p + 2.0 * b_size);
-            assert!(
-                (ratio - want_ratio).abs() < TOL,
-                "bluff-to-total ratio {ratio} != B/(P+2B) {want_ratio}"
-            );
+            assert!((ratio - want_ratio).abs() < TOL, "bluff-to-total ratio {ratio} != B/(P+2B) {want_ratio}");
             let mdf = (call(A) + c) / 2.0;
             let want_mdf = p / (p + b_size);
             assert!((mdf - want_mdf).abs() < TOL, "defence freq {mdf} != P/(P+B) {want_mdf}");
 
             // both indifference conditions hold at the SOLVED frequencies
-            assert!(
-                (bet_q - check_q).abs() < 0.05,
-                "P1 Q not indifferent: bet {bet_q} vs check {check_q}"
-            );
-            assert!(
-                (call_k - fold_k).abs() < 0.05,
-                "P0 K not indifferent: call {call_k} vs fold {fold_k}"
-            );
+            assert!((bet_q - check_q).abs() < 0.05, "P1 Q not indifferent: bet {bet_q} vs check {check_q}");
+            assert!((call_k - fold_k).abs() < 0.05, "P0 K not indifferent: call {call_k} vs fold {fold_k}");
         } else {
             // Boundary (B >= P): the Nash set is the segment { c = 0, b in [0, want_b] }.
             // See `closed_form` for why. Assert membership, plus the one indifference
             // that still binds and the weak best response that replaces the other.
             assert!(c < TOL, "K-call freq {c} should be pinned at 0 for B >= P");
-            assert!(
-                b >= -TOL && b <= want_b + TOL,
-                "bluff freq {b} outside the equilibrium segment [0, {want_b}]"
-            );
-            assert!(
-                (bet_q - check_q).abs() < 0.05,
-                "P1 Q not indifferent: bet {bet_q} vs check {check_q}"
-            );
-            assert!(
-                call_k <= fold_k + 0.05,
-                "P0 K should weakly prefer folding: call {call_k} vs fold {fold_k}"
-            );
+            assert!(b >= -TOL && b <= want_b + TOL, "bluff freq {b} outside the equilibrium segment [0, {want_b}]");
+            assert!((bet_q - check_q).abs() < 0.05, "P1 Q not indifferent: bet {bet_q} vs check {check_q}");
+            assert!(call_k <= fold_k + 0.05, "P0 K should weakly prefer folding: call {call_k} vs fold {fold_k}");
         }
     }
 

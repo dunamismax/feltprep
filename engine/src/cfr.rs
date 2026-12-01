@@ -88,12 +88,7 @@ impl Default for DcfrParams {
 impl DcfrParams {
     /// Reads `alpha`/`beta`/`gamma`/`regret_floor` off a [`SolveConfig`].
     pub fn from_config(cfg: &SolveConfig) -> Self {
-        DcfrParams {
-            alpha: cfg.alpha,
-            beta: cfg.beta,
-            gamma: cfg.gamma,
-            floor_regrets_at_zero: cfg.regret_floor,
-        }
+        DcfrParams { alpha: cfg.alpha, beta: cfg.beta, gamma: cfg.gamma, floor_regrets_at_zero: cfg.regret_floor }
     }
 }
 
@@ -130,13 +125,7 @@ impl Scratch {
 
 /// Splits one arena into a disjoint read slice and write slice. Panics if the ranges
 /// overlap.
-pub(crate) fn read_write(
-    buf: &mut [f32],
-    r: usize,
-    rn: usize,
-    w: usize,
-    wn: usize,
-) -> (&[f32], &mut [f32]) {
+pub(crate) fn read_write(buf: &mut [f32], r: usize, rn: usize, w: usize, wn: usize) -> (&[f32], &mut [f32]) {
     if r + rn <= w {
         let (lo, hi) = buf.split_at_mut(w);
         let lo: &[f32] = lo;
@@ -284,7 +273,10 @@ enum Array {
     /// `data` is the flat quantized payload with the same offsets/sizes as the `f32`
     /// layout; `scales` is indexed by **node id** (one scale per decision-node region,
     /// zero for non-decision nodes, which own no region).
-    I16 { data: Vec<i16>, scales: Vec<f32> },
+    I16 {
+        data: Vec<i16>,
+        scales: Vec<f32>,
+    },
 }
 
 impl Array {
@@ -313,9 +305,7 @@ impl Array {
     fn ptr(&mut self) -> ArrayPtr {
         match self {
             Array::F32(v) => ArrayPtr::F32(v.as_mut_ptr()),
-            Array::I16 { data, scales } => {
-                ArrayPtr::I16 { data: data.as_mut_ptr(), scales: scales.as_mut_ptr() }
-            }
+            Array::I16 { data, scales } => ArrayPtr::I16 { data: data.as_mut_ptr(), scales: scales.as_mut_ptr() },
         }
     }
 
@@ -325,9 +315,7 @@ impl Array {
         let n = out.len();
         match self {
             Array::F32(v) => out.copy_from_slice(&v[off..off + n]),
-            Array::I16 { data, scales } => {
-                decode(&data[off..off + n], scales[node as usize], out)
-            }
+            Array::I16 { data, scales } => decode(&data[off..off + n], scales[node as usize], out),
         }
     }
 
@@ -395,11 +383,9 @@ impl ArrayPtr {
         let n = out.len();
         match *self {
             ArrayPtr::F32(p) => out.copy_from_slice(slice::from_raw_parts(p.add(off), n)),
-            ArrayPtr::I16 { data, scales } => decode(
-                slice::from_raw_parts(data.add(off), n),
-                *scales.add(node as usize),
-                out,
-            ),
+            ArrayPtr::I16 { data, scales } => {
+                decode(slice::from_raw_parts(data.add(off), n), *scales.add(node as usize), out)
+            }
         }
     }
 
@@ -415,8 +401,7 @@ impl ArrayPtr {
                 slice::from_raw_parts_mut(p.add(off), n).copy_from_slice(src);
             }
             ArrayPtr::I16 { data, scales } => {
-                *scales.add(node as usize) =
-                    encode(src, slice::from_raw_parts_mut(data.add(off), n));
+                *scales.add(node as usize) = encode(src, slice::from_raw_parts_mut(data.add(off), n));
             }
         }
     }
@@ -575,15 +560,7 @@ fn node_value(buf: &mut [f32], s: Slots, hn: usize, n_act: usize) {
 /// the storage arrays themselves and the `i16` mode can pass decoded copies — the
 /// arithmetic below is the same either way, and is the only place it is written.
 #[inline]
-fn accumulate(
-    regrets: &mut [f32],
-    strat: &mut [f32],
-    buf: &mut [f32],
-    s: Slots,
-    hn: usize,
-    n_act: usize,
-    floor: bool,
-) {
+fn accumulate(regrets: &mut [f32], strat: &mut [f32], buf: &mut [f32], s: Slots, hn: usize, n_act: usize, floor: bool) {
     let Slots { sig, evs, out, h_off } = s;
     node_value(buf, s, hn, n_act);
     for a in 0..n_act {
@@ -700,9 +677,7 @@ impl<G: Game> Solver<G> {
     pub fn checkpoint(&self) -> SolverCheckpoint {
         let clone_array = |a: &Array| match a {
             Array::F32(v) => CheckpointArray::F32(v.clone()),
-            Array::I16 { data, scales } => {
-                CheckpointArray::I16 { data: data.clone(), scales: scales.clone() }
-            }
+            Array::I16 { data, scales } => CheckpointArray::I16 { data: data.clone(), scales: scales.clone() },
         };
         SolverCheckpoint {
             mode: self.mode,
@@ -745,10 +720,7 @@ impl<G: Game> Solver<G> {
                     }
                     Ok(Array::I16 { data, scales })
                 }
-                _ => Err(format!(
-                    "checkpoint {name} array variant does not match storage mode {:?}",
-                    ckpt.mode
-                )),
+                _ => Err(format!("checkpoint {name} array variant does not match storage mode {:?}", ckpt.mode)),
             }
         };
 
@@ -904,13 +876,7 @@ impl<G: Game + Sync> Solver<G> {
             }
         }
 
-        RunOutcome {
-            iterations_run,
-            total_iterations: self.iteration,
-            cancelled,
-            reached_target,
-            last_progress,
-        }
+        RunOutcome { iterations_run, total_iterations: self.iteration, cancelled, reached_target, last_progress }
     }
 
     /// Warm-start continuation ("Solve Deeper"): runs `additional_iterations` more DCFR
@@ -925,14 +891,7 @@ impl<G: Game + Sync> Solver<G> {
         cancel: &AtomicBool,
         on_progress: impl FnMut(SolveProgress),
     ) -> RunOutcome {
-        self.run_with_cancel(
-            additional_iterations,
-            params,
-            report_every,
-            target_pct,
-            cancel,
-            on_progress,
-        )
+        self.run_with_cancel(additional_iterations, params, report_every, target_pct, cancel, on_progress)
     }
 
     /// One alternating half-iteration: update `hero`'s regrets and strategy sums
@@ -1099,16 +1058,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
     /// `h_off`/`hn` is hero's reach vector, `o_off`/`on` the opponent's (which carries
     /// the chance weights).
     #[allow(clippy::too_many_arguments)]
-    fn walk(
-        &mut self,
-        node: u32,
-        hero: u8,
-        h_off: usize,
-        hn: usize,
-        o_off: usize,
-        on: usize,
-        out: usize,
-    ) {
+    fn walk(&mut self, node: u32, hero: u8, h_off: usize, hn: usize, o_off: usize, on: usize, out: usize) {
         let g = self.game;
         match g.node(node) {
             NodeInfo::Terminal => {
@@ -1121,39 +1071,32 @@ impl<G: Game + Sync> Cfr<'_, G> {
                 // node-disjoint slice of storage (see `Store`). `map_init` keeps one arena
                 // per rayon worker alive across the outcomes it happens to take, so the
                 // steady state allocates only the returned value vectors.
-                let (store, offsets, sizes, floor) =
-                    (self.store, self.offsets, self.sizes, self.floor);
+                let (store, offsets, sizes, floor) = (self.store, self.offsets, self.sizes, self.floor);
                 let parent: &[f32] = &self.scratch.buf;
                 let results: Vec<Vec<f32>> = (0..num_outcomes)
                     .into_par_iter()
-                    .map_init(|| (Scratch::new(), Vec::new()), |(sc, dec), k| {
-                        let edge = g.chance_outcome(node, k);
-                        let map_h = edge.parent_of_child[hero as usize];
-                        let map_o = edge.parent_of_child[(1 - hero) as usize];
-                        let (chn, con) = (map_h.len(), map_o.len());
-                        sc.top = 0;
-                        let ch = sc.alloc(chn);
-                        let co = sc.alloc(con);
-                        let cout = sc.alloc(chn);
-                        for (t, &p) in map_h.iter().enumerate() {
-                            sc.buf[ch + t] = parent[h_off + p as usize];
-                        }
-                        for (t, &p) in map_o.iter().enumerate() {
-                            sc.buf[co + t] = parent[o_off + p as usize] * edge.weight;
-                        }
-                        let mut ctx = Cfr {
-                            game: g,
-                            store,
-                            offsets,
-                            sizes,
-                            scratch: sc,
-                            dec,
-                            floor,
-                            fork: false,
-                        };
-                        ctx.walk(edge.child, hero, ch, chn, co, con, cout);
-                        sc.buf[cout..cout + chn].to_vec()
-                    })
+                    .map_init(
+                        || (Scratch::new(), Vec::new()),
+                        |(sc, dec), k| {
+                            let edge = g.chance_outcome(node, k);
+                            let map_h = edge.parent_of_child[hero as usize];
+                            let map_o = edge.parent_of_child[(1 - hero) as usize];
+                            let (chn, con) = (map_h.len(), map_o.len());
+                            sc.top = 0;
+                            let ch = sc.alloc(chn);
+                            let co = sc.alloc(con);
+                            let cout = sc.alloc(chn);
+                            for (t, &p) in map_h.iter().enumerate() {
+                                sc.buf[ch + t] = parent[h_off + p as usize];
+                            }
+                            for (t, &p) in map_o.iter().enumerate() {
+                                sc.buf[co + t] = parent[o_off + p as usize] * edge.weight;
+                            }
+                            let mut ctx = Cfr { game: g, store, offsets, sizes, scratch: sc, dec, floor, fork: false };
+                            ctx.walk(edge.child, hero, ch, chn, co, con, cout);
+                            sc.buf[cout..cout + chn].to_vec()
+                        },
+                    )
                     .collect();
 
                 // SEQUENTIAL REDUCE, ascending outcome order — the same order and the same
@@ -1182,8 +1125,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                         self.scratch.buf[ch + t] = self.scratch.buf[h_off + p as usize];
                     }
                     for (t, &p) in map_o.iter().enumerate() {
-                        self.scratch.buf[co + t] =
-                            self.scratch.buf[o_off + p as usize] * edge.weight;
+                        self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
                     }
                     self.walk(edge.child, hero, ch, chn, co, con, cout);
                     for (t, &p) in map_h.iter().enumerate() {
@@ -1207,12 +1149,9 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     // SAFETY: `off..off + size` is exactly this node's own region, and
                     // this task is the only one that reaches this node (see `Store`).
                     None => match unsafe { store.regrets(off, size) } {
-                        Some(regrets) => regret_matching(
-                            regrets,
-                            num_actions,
-                            hn,
-                            &mut self.scratch.buf[sig..sig + size],
-                        ),
+                        Some(regrets) => {
+                            regret_matching(regrets, num_actions, hn, &mut self.scratch.buf[sig..sig + size])
+                        }
                         None => {
                             let dec = &mut *self.dec;
                             if dec.len() < size {
@@ -1220,12 +1159,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                             }
                             // SAFETY: as above.
                             unsafe { store.regrets.load(node, off, &mut dec[..size]) };
-                            regret_matching(
-                                &dec[..size],
-                                num_actions,
-                                hn,
-                                &mut self.scratch.buf[sig..sig + size],
-                            );
+                            regret_matching(&dec[..size], num_actions, hn, &mut self.scratch.buf[sig..sig + size]);
                         }
                     },
                 }
@@ -1233,8 +1167,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     let save = self.scratch.top;
                     let ch = self.scratch.alloc(hn);
                     for i in 0..hn {
-                        self.scratch.buf[ch + i] =
-                            self.scratch.buf[h_off + i] * self.scratch.buf[sig + a * hn + i];
+                        self.scratch.buf[ch + i] = self.scratch.buf[h_off + i] * self.scratch.buf[sig + a * hn + i];
                     }
                     self.walk(g.child(node, a), hero, ch, hn, o_off, on, evs + a * hn);
                     self.scratch.top = save;
@@ -1245,12 +1178,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     // matching pulls straight back off the lock, and the reported average
                     // would be a blend of the two. `Solver::average_strategy` reports the
                     // lock itself, so nothing is lost by leaving the sums at zero.
-                    node_value(
-                        &mut self.scratch.buf,
-                        Slots { sig, evs, out, h_off },
-                        hn,
-                        num_actions,
-                    );
+                    node_value(&mut self.scratch.buf, Slots { sig, evs, out, h_off }, hn, num_actions);
                     self.scratch.top = base;
                     return;
                 }
@@ -1310,12 +1238,9 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     Some(lock) => self.scratch.buf[sig..sig + size].copy_from_slice(lock),
                     // SAFETY: read-only use of this node's own region; see `Store`.
                     None => match unsafe { self.store.regrets(off, size) } {
-                        Some(regrets) => regret_matching(
-                            regrets,
-                            num_actions,
-                            on,
-                            &mut self.scratch.buf[sig..sig + size],
-                        ),
+                        Some(regrets) => {
+                            regret_matching(regrets, num_actions, on, &mut self.scratch.buf[sig..sig + size])
+                        }
                         None => {
                             let store = self.store;
                             let dec = &mut *self.dec;
@@ -1324,12 +1249,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                             }
                             // SAFETY: as above.
                             unsafe { store.regrets.load(node, off, &mut dec[..size]) };
-                            regret_matching(
-                                &dec[..size],
-                                num_actions,
-                                on,
-                                &mut self.scratch.buf[sig..sig + size],
-                            );
+                            regret_matching(&dec[..size], num_actions, on, &mut self.scratch.buf[sig..sig + size]);
                         }
                     },
                 }
@@ -1339,8 +1259,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     let co = self.scratch.alloc(on);
                     let tmp = self.scratch.alloc(hn);
                     for i in 0..on {
-                        self.scratch.buf[co + i] =
-                            self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
+                        self.scratch.buf[co + i] = self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
                     }
                     self.walk(g.child(node, a), hero, h_off, hn, co, on, tmp);
                     for i in 0..hn {
@@ -1389,12 +1308,8 @@ mod compressed_tests {
 
             // Half a quantum, plus slack for the two `f32` multiplies in the round trip.
             let bound = scale / Q_MAX * 0.5 * 1.001 + f32::MIN_POSITIVE;
-            let err =
-                src.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-            println!(
-                "codec {tag:>12}: n={:<3} scale={scale:.6e}  max err={err:.6e}  bound={bound:.6e}",
-                src.len()
-            );
+            let err = src.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            println!("codec {tag:>12}: n={:<3} scale={scale:.6e}  max err={err:.6e}  bound={bound:.6e}", src.len());
             assert!(err <= bound, "{tag}: error {err} exceeds half-quantum bound {bound}");
 
             if scale == 0.0 {
@@ -1454,10 +1369,7 @@ mod compressed_tests {
             }
             let err = src.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             println!("region write: max {:>5} -> decoded {back:?}, max err {err:.6e}", src[0]);
-            assert!(
-                err <= src[0].abs() / Q_MAX * 0.501,
-                "stale scale: {src:?} read back as {back:?}"
-            );
+            assert!(err <= src[0].abs() / Q_MAX * 0.501, "stale scale: {src:?} read back as {back:?}");
         }
 
         // Node 0's region was never written and still reads as zeros — one node's
@@ -1493,9 +1405,7 @@ mod compressed_tests {
     }
 
     fn decision_nodes(g: &NlheGame) -> Vec<u32> {
-        (0..g.num_nodes() as u32)
-            .filter(|&n| matches!(g.node(n), NodeInfo::Decision { .. }))
-            .collect()
+        (0..g.num_nodes() as u32).filter(|&n| matches!(g.node(n), NodeInfo::Decision { .. })).collect()
     }
 
     /// GATE. Solve the small-flop spot twice — `f32` and `i16` — and hold the compressed
@@ -1587,13 +1497,7 @@ mod compressed_tests {
                 rel * 100.0,
                 if a.1 >= TRACK_ABOVE { "  [50% gate]" } else { "  [2x gate]" }
             );
-            gate!(
-                b.1 <= a.1 * 2.0,
-                "iter {}: i16 exploitability {} is more than 2x the f32 {}",
-                a.0,
-                b.1,
-                a.1
-            );
+            gate!(b.1 <= a.1 * 2.0, "iter {}: i16 exploitability {} is more than 2x the f32 {}", a.0, b.1, a.1);
             if a.1 >= TRACK_ABOVE {
                 tracked += 1;
                 if rel.abs() > worst.1 {
@@ -1725,10 +1629,7 @@ mod compressed_tests {
         let iters = 20u64;
 
         let run = |threads: usize| {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .expect("rayon pool builds");
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("rayon pool builds");
             pool.install(|| {
                 assert_eq!(rayon::current_num_threads(), threads);
                 let game = NlheGame::new(&cfg).expect("game builds");
@@ -1756,10 +1657,7 @@ mod compressed_tests {
             );
             match baseline {
                 None => baseline = Some(got),
-                Some(want) => assert_eq!(
-                    got, want,
-                    "i16 result differs at {threads} threads: {got:?} vs {want:?}"
-                ),
+                Some(want) => assert_eq!(got, want, "i16 result differs at {threads} threads: {got:?} vs {want:?}"),
             }
         }
     }
@@ -2045,8 +1943,7 @@ mod tests {
             assert!(reports[1].exploitability_chips >= 0.0);
 
             let ckpt = part.checkpoint();
-            let mut resumed = Solver::from_checkpoint(PublicCard::new(), ckpt)
-                .expect("checkpoint restores cleanly");
+            let mut resumed = Solver::from_checkpoint(PublicCard::new(), ckpt).expect("checkpoint restores cleanly");
             let second = resumed.continue_solve(70, &params, 35, None, &never, |_| {});
             assert_eq!(second.iterations_run, 70);
             assert_eq!(second.total_iterations, 120);

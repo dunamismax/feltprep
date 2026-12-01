@@ -58,11 +58,7 @@ pub struct CanonicalFlop {
 
 /// Applies `perm` to every card and sorts the image by display key.
 fn permuted_sorted(flop: [Card; 3], perm: &[u8; 4]) -> [Card; 3] {
-    let mut out = [
-        apply_suit_perm(flop[0], perm),
-        apply_suit_perm(flop[1], perm),
-        apply_suit_perm(flop[2], perm),
-    ];
+    let mut out = [apply_suit_perm(flop[0], perm), apply_suit_perm(flop[1], perm), apply_suit_perm(flop[2], perm)];
     out.sort_unstable_by_key(|&c| order_key(c));
     out
 }
@@ -134,10 +130,7 @@ pub fn all_canonical_flops() -> Vec<CanonicalFlop> {
             }
         }
     }
-    let mut out: Vec<CanonicalFlop> = counts
-        .into_iter()
-        .map(|(flop, weight)| CanonicalFlop { flop, weight })
-        .collect();
+    let mut out: Vec<CanonicalFlop> = counts.into_iter().map(|(flop, weight)| CanonicalFlop { flop, weight }).collect();
     out.sort_unstable_by_key(|cf| keys(&cf.flop));
     out
 }
@@ -190,12 +183,7 @@ mod tests {
         assert_eq!(total, 22100);
         // Only three orbit sizes are possible under S4 acting on flops.
         for c in &classes {
-            assert!(
-                matches!(c.weight, 4 | 12 | 24),
-                "unexpected weight {} for {}",
-                c.weight,
-                cards_to_string(&c.flop)
-            );
+            assert!(matches!(c.weight, 4 | 12 | 24), "unexpected weight {} for {}", c.weight, cards_to_string(&c.flop));
         }
     }
 
@@ -204,12 +192,7 @@ mod tests {
         for c in all_canonical_flops() {
             let (rep, perm) = canonical_flop(c.flop);
             assert_eq!(rep, c.flop, "{} is not its own rep", cards_to_string(&c.flop));
-            assert_eq!(
-                perm,
-                IDENTITY,
-                "{} canonicalises with a non-identity perm",
-                cards_to_string(&c.flop)
-            );
+            assert_eq!(perm, IDENTITY, "{} canonicalises with a non-identity perm", cards_to_string(&c.flop));
         }
     }
 
@@ -272,10 +255,7 @@ mod tests {
         let rainbow = canonical_flop(flop_of("Ah Kd Qs")).0;
         assert_ne!(two_tone, rainbow);
         // Which card carries the odd suit matters.
-        assert_ne!(
-            canonical_flop(flop_of("Ah Kh Qs")).0,
-            canonical_flop(flop_of("Ah Ks Qh")).0
-        );
+        assert_ne!(canonical_flop(flop_of("Ah Kh Qs")).0, canonical_flop(flop_of("Ah Ks Qh")).0);
     }
 
     #[test]

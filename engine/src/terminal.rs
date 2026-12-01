@@ -46,9 +46,7 @@ pub type Hand = (Card, Card);
 /// compare bit-equal (see [`crate::evaluator::eval7`]).
 #[inline]
 pub fn hand_rank(board: &[Card; 5], hand: Hand) -> u32 {
-    eval7(&[
-        board[0], board[1], board[2], board[3], board[4], hand.0, hand.1,
-    ])
+    eval7(&[board[0], board[1], board[2], board[3], board[4], hand.0, hand.1])
 }
 
 #[inline]
@@ -58,12 +56,7 @@ fn shares_card(h: Hand, v: Hand) -> bool {
 
 /// Accumulates total reach, per-card reach and per-combo reach over one side.
 /// Returns the total. O(M).
-fn accumulate(
-    hands: &[Hand],
-    reach: &[f32],
-    by_card: &mut [f64; NUM_CARDS],
-    by_combo: &mut [f64; NUM_COMBOS],
-) -> f64 {
+fn accumulate(hands: &[Hand], reach: &[f32], by_card: &mut [f64; NUM_CARDS], by_combo: &mut [f64; NUM_COMBOS]) -> f64 {
     let mut total = 0.0f64;
     for (h, &w) in hands.iter().zip(reach) {
         debug_assert!(
@@ -98,13 +91,7 @@ fn accumulate(
 ///
 /// # Panics
 /// If `villain_reach.len() != villain.len()` or `out.len() != hero.len()`.
-pub fn fold_ev(
-    hero: &[Hand],
-    villain: &[Hand],
-    villain_reach: &[f32],
-    payoff: f64,
-    out: &mut [f32],
-) {
+pub fn fold_ev(hero: &[Hand], villain: &[Hand], villain_reach: &[f32], payoff: f64, out: &mut [f32]) {
     assert_eq!(villain.len(), villain_reach.len(), "villain/reach length mismatch");
     assert_eq!(hero.len(), out.len(), "out/hero length mismatch");
 
@@ -113,8 +100,7 @@ pub fn fold_ev(
     let total = accumulate(villain, villain_reach, &mut by_card, &mut by_combo);
 
     for (h, o) in hero.iter().zip(out.iter_mut()) {
-        let live = total - by_card[h.0 as usize] - by_card[h.1 as usize]
-            + by_combo[combo_index(h.0, h.1)];
+        let live = total - by_card[h.0 as usize] - by_card[h.1 as usize] + by_combo[combo_index(h.0, h.1)];
         *o = (payoff * live) as f32;
     }
 }
@@ -318,13 +304,7 @@ pub mod reference {
     use crate::cards::Card;
 
     /// See [`super::fold_ev`].
-    pub fn fold_ev(
-        hero: &[Hand],
-        villain: &[Hand],
-        villain_reach: &[f32],
-        payoff: f64,
-        out: &mut [f64],
-    ) {
+    pub fn fold_ev(hero: &[Hand], villain: &[Hand], villain_reach: &[f32], payoff: f64, out: &mut [f64]) {
         for (i, &h) in hero.iter().enumerate() {
             let mut live = 0f64;
             for (&v, &w) in villain.iter().zip(villain_reach) {
@@ -378,9 +358,9 @@ mod tests {
     use super::*;
     use crate::cards::{mask_of, parse_cards};
     use crate::range::Range;
+    use rand::rngs::StdRng;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
-    use rand::rngs::StdRng;
 
     fn board5(s: &str) -> [Card; 5] {
         let c = parse_cards(s).unwrap();
@@ -396,12 +376,7 @@ mod tests {
 
     /// Every combo live on `board`, in canonical order (1081 for a 5-card board).
     fn live_hands(board: &[Card; 5]) -> Vec<Hand> {
-        Range::uniform_full()
-            .live_on(mask_of(board))
-            .combos
-            .iter()
-            .map(|c| c.cards)
-            .collect()
+        Range::uniform_full().live_on(mask_of(board)).combos.iter().map(|c| c.cards).collect()
     }
 
     fn assert_close(got: &[f32], want: &[f64], tol: f64, what: &str) {
@@ -565,11 +540,7 @@ mod tests {
         let mut oracle = vec![0f64; hands.len()];
         reference::showdown_ev(&board, &hands, &hands, &reach, 10.0, -10.0, 7.0, &mut oracle);
         assert_close(&fast, &oracle, 1e-2, "chop = 7 (oracle)");
-        let worst = fast
-            .iter()
-            .zip(&oracle)
-            .map(|(&f, &o)| (f as f64 - o).abs())
-            .fold(0f64, f64::max);
+        let worst = fast.iter().zip(&oracle).map(|(&f, &o)| (f as f64 - o).abs()).fold(0f64, f64::max);
 
         // The derived value would have been 0, so `want` must be far from it.
         assert!(7.0 * lo > 1.0, "the 7 * live signal must be visibly non-zero");
@@ -644,9 +615,9 @@ mod tests {
         let mut widest = 0usize;
         for case in 0..205 {
             let size = match case {
-                0..=4 => Some(case + 1),        // tiny
-                200..=204 => Some(1081),        // full
-                _ => None,                      // random 1..=60
+                0..=4 => Some(case + 1), // tiny
+                200..=204 => Some(1081), // full
+                _ => None,               // random 1..=60
             };
             let (_, hero, villain, reach) = random_case(&mut rng, size);
             let payoff: f64 = rng.gen_range(-1.0..=1.0);
@@ -667,9 +638,9 @@ mod tests {
         let mut widest = 0usize;
         for case in 0..202 {
             let size = match case {
-                0..=4 => Some(case + 1),        // tiny
-                200..=201 => Some(1081),        // full
-                _ => None,                      // random 1..=60
+                0..=4 => Some(case + 1), // tiny
+                200..=201 => Some(1081), // full
+                _ => None,               // random 1..=60
             };
             let (board, hero, villain, reach) = random_case(&mut rng, size);
             let win: f64 = rng.gen_range(0.0..=1.0);

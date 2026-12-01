@@ -331,8 +331,8 @@ fn parse_payload(payload: &[u8], shuffled: bool) -> Result<Solution, String> {
                 strategy.push(f32::from_le_bytes([p0[idx], p1[idx], p2[idx], p3[idx]]));
             }
         } else {
-            for chunk in float_bytes[start * 4..end * 4].chunks_exact(4) {
-                strategy.push(f32::from_le_bytes(chunk.try_into().unwrap()));
+            for &chunk in float_bytes[start * 4..end * 4].as_chunks::<4>().0 {
+                strategy.push(f32::from_le_bytes(chunk));
             }
         }
 
