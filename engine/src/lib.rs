@@ -1,3 +1,5 @@
+#[cfg(feature = "binary")]
+pub mod binary;
 pub mod br;
 pub mod cards;
 pub mod cfr;
@@ -8,6 +10,7 @@ pub mod games;
 pub mod icm;
 pub mod iso;
 pub mod nlhe;
+pub mod query;
 pub mod range;
 pub mod solution;
 pub mod telemetry;

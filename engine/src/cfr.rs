@@ -47,9 +47,13 @@
 //! `report_every` it is a small share of a solve.
 
 use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::br::{self, ExploitReport, StrategyProfile};
 use crate::config::SolveConfig;
@@ -169,13 +173,71 @@ pub(crate) fn read_write(
 /// Everything else is unchanged: results are still bit-identical across thread counts
 /// (the codec is elementwise and deterministic, and the disjointness argument in
 /// [`Store`] is untouched), and both the `parallel` and sequential builds support it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StorageMode {
     /// One `f32` per entry. 4 bytes each.
     #[default]
     F32,
     /// One `i16` per entry plus one `f32` scale per node per array. 2 bytes each.
     I16,
+}
+
+/// Structured convergence report emitted during [`Solver::run_with_cancel`] and
+/// [`Solver::continue_solve`].
+///
+/// Every exploitability / NashConv and EV figure is measured directly by [`crate::br`].
+/// Under ChipEV (`zero_sum() == true`), `exploitability_chips` is exploitability; under
+/// Tournament ICM (`zero_sum() == false`), it is NashConv (`gain[0] + gain[1]`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SolveProgress {
+    /// Total completed DCFR iterations across the lifetime of the solver.
+    pub iteration: u64,
+    /// Wall-clock milliseconds elapsed since this run call started (0 on `wasm32`).
+    pub elapsed_ms: u64,
+    /// Total exploitability (chipEV) or NashConv (ICM), in chips / CSTE chips per hand.
+    pub exploitability_chips: f32,
+    /// `exploitability_chips` expressed as a percentage of the starting pot.
+    pub exploitability_pct_of_pot: f32,
+    /// Unilateral best-response gain `[OOP, IP]`.
+    pub gain: [f32; 2],
+    /// Root zero-sum EVs `[OOP, IP]` under the current average strategy profile.
+    pub root_evs: [f32; 2],
+}
+
+/// Summary returned when [`Solver::run_with_cancel`] or [`Solver::continue_solve`] exits.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOutcome {
+    /// Number of new iterations completed in this call.
+    pub iterations_run: u64,
+    /// Cumulative solver iteration count after this call.
+    pub total_iterations: u64,
+    /// True if execution stopped early because the cancellation flag was set.
+    pub cancelled: bool,
+    /// True if execution stopped early because measured exploitability met `target_pct`.
+    pub reached_target: bool,
+    /// Most recent progress measurement emitted during this call, if any.
+    pub last_progress: Option<SolveProgress>,
+}
+
+/// Raw snapshot of one internal accumulator array for warm-start continuation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckpointArray {
+    F32(Vec<f32>),
+    I16 { data: Vec<i16>, scales: Vec<f32> },
+}
+
+/// Lossless warm-start checkpoint of a [`Solver`]'s cumulative regrets, cumulative
+/// strategy sums, and iteration counter.
+///
+/// Rebuilding a solver via [`Solver::from_checkpoint`] and calling
+/// [`Solver::continue_solve`] produces bit-identical results to running continuously
+/// without interruption, in both `f32` and `i16` storage modes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolverCheckpoint {
+    pub mode: StorageMode,
+    pub iteration: u64,
+    pub regrets: CheckpointArray,
+    pub strat_sum: CheckpointArray,
 }
 
 /// Largest magnitude an encoded entry can take. `i16::MAX`, so `-Q_MAX` is
@@ -633,6 +695,69 @@ impl<G: Game> Solver<G> {
         self.regrets.entries()
     }
 
+    /// Captures a lossless warm-start snapshot of the solver's accumulators and
+    /// iteration count so solving can be resumed later via [`Solver::from_checkpoint`].
+    pub fn checkpoint(&self) -> SolverCheckpoint {
+        let clone_array = |a: &Array| match a {
+            Array::F32(v) => CheckpointArray::F32(v.clone()),
+            Array::I16 { data, scales } => {
+                CheckpointArray::I16 { data: data.clone(), scales: scales.clone() }
+            }
+        };
+        SolverCheckpoint {
+            mode: self.mode,
+            iteration: self.iteration,
+            regrets: clone_array(&self.regrets),
+            strat_sum: clone_array(&self.strat_sum),
+        }
+    }
+
+    /// Restores a [`Solver`] from a [`SolverCheckpoint`] against `game`, validating that
+    /// array modes, entry counts, and scale-table lengths match `game` exactly.
+    pub fn from_checkpoint(game: G, ckpt: SolverCheckpoint) -> Result<Self, String> {
+        let mut solver = Solver::new_with_storage(game, ckpt.mode);
+        let expected_entries = solver.regrets.entries();
+        let expected_nodes = solver.offsets.len();
+
+        let into_array = |name: &str, ca: CheckpointArray| -> Result<Array, String> {
+            match (ckpt.mode, ca) {
+                (StorageMode::F32, CheckpointArray::F32(v)) => {
+                    if v.len() != expected_entries {
+                        return Err(format!(
+                            "checkpoint {name} length {} does not match game entries {expected_entries}",
+                            v.len()
+                        ));
+                    }
+                    Ok(Array::F32(v))
+                }
+                (StorageMode::I16, CheckpointArray::I16 { data, scales }) => {
+                    if data.len() != expected_entries {
+                        return Err(format!(
+                            "checkpoint {name} data length {} does not match game entries {expected_entries}",
+                            data.len()
+                        ));
+                    }
+                    if scales.len() != expected_nodes {
+                        return Err(format!(
+                            "checkpoint {name} scales length {} does not match game nodes {expected_nodes}",
+                            scales.len()
+                        ));
+                    }
+                    Ok(Array::I16 { data, scales })
+                }
+                _ => Err(format!(
+                    "checkpoint {name} array variant does not match storage mode {:?}",
+                    ckpt.mode
+                )),
+            }
+        };
+
+        solver.regrets = into_array("regrets", ckpt.regrets)?;
+        solver.strat_sum = into_array("strat_sum", ckpt.strat_sum)?;
+        solver.iteration = ckpt.iteration;
+        Ok(solver)
+    }
+
     /// DCFR discounting, applied once per full iteration `t` (1-based):
     /// positive regrets by `t^a / (t^a + 1)`, negative by `t^b / (t^b + 1)`, and the
     /// cumulative strategy by `(t / (t + 1))^g` so that iteration `t`'s contribution
@@ -709,6 +834,105 @@ impl<G: Game + Sync> Solver<G> {
                 report(self.iteration, r.chips, r.pct_of_pot);
             }
         }
+    }
+
+    /// Runs up to `max_additional_iterations` DCFR iterations with lock-free
+    /// cancellation (`cancel`), optional target-exploitability stopping (`target_pct`,
+    /// in percent of pot), and structured [`SolveProgress`] callbacks every
+    /// `report_every` iterations.
+    ///
+    /// Cancellation is checked before every iteration and before computing periodic
+    /// best-response reports so stopping always lands cleanly on a completed iteration
+    /// boundary with valid regret/strategy accumulators.
+    pub fn run_with_cancel(
+        &mut self,
+        max_additional_iterations: u64,
+        params: &DcfrParams,
+        report_every: u64,
+        target_pct: Option<f64>,
+        cancel: &AtomicBool,
+        mut on_progress: impl FnMut(SolveProgress),
+    ) -> RunOutcome {
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = Instant::now();
+        let mut iterations_run = 0u64;
+        let mut cancelled = false;
+        let mut reached_target = false;
+        let mut last_progress = None;
+
+        for _ in 0..max_additional_iterations {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            self.iteration += 1;
+            for hero in 0..2u8 {
+                self.iterate(hero, params);
+            }
+            self.discount(params);
+            iterations_run += 1;
+
+            if report_every > 0 && self.iteration.is_multiple_of(report_every) {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                let r = self.exploitability();
+                let root_evs = [self.expected_value(0), self.expected_value(1)];
+                #[cfg(not(target_arch = "wasm32"))]
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                #[cfg(target_arch = "wasm32")]
+                let elapsed_ms = 0u64;
+
+                let progress = SolveProgress {
+                    iteration: self.iteration,
+                    elapsed_ms,
+                    exploitability_chips: r.chips,
+                    exploitability_pct_of_pot: r.pct_of_pot,
+                    gain: r.gain,
+                    root_evs,
+                };
+                on_progress(progress);
+                last_progress = Some(progress);
+
+                if let Some(target) = target_pct {
+                    if (r.pct_of_pot as f64) <= target {
+                        reached_target = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        RunOutcome {
+            iterations_run,
+            total_iterations: self.iteration,
+            cancelled,
+            reached_target,
+            last_progress,
+        }
+    }
+
+    /// Warm-start continuation ("Solve Deeper"): runs `additional_iterations` more DCFR
+    /// iterations from this solver's existing cumulative regrets, strategy sums, and
+    /// iteration counter without resetting accumulators.
+    pub fn continue_solve(
+        &mut self,
+        additional_iterations: u64,
+        params: &DcfrParams,
+        report_every: u64,
+        target_pct: Option<f64>,
+        cancel: &AtomicBool,
+        on_progress: impl FnMut(SolveProgress),
+    ) -> RunOutcome {
+        self.run_with_cancel(
+            additional_iterations,
+            params,
+            report_every,
+            target_pct,
+            cancel,
+            on_progress,
+        )
     }
 
     /// One alternating half-iteration: update `hero`'s regrets and strategy sums
@@ -1798,5 +2022,66 @@ mod tests {
             assert!(st[0] > 0.99, "should fold the low survivor at p={p}");
             assert!(st[3] > 0.99, "should show down the high survivor at p={p}");
         }
+    }
+
+    #[test]
+    fn checkpoint_and_continue_solve_are_bit_identical_f32_and_i16() {
+        let params = DcfrParams::default();
+        let never = AtomicBool::new(false);
+        for mode in [StorageMode::F32, StorageMode::I16] {
+            let mut full = Solver::new_with_storage(PublicCard::new(), mode);
+            full.run(120, &params, 0, |_, _, _| {});
+
+            let mut part = Solver::new_with_storage(PublicCard::new(), mode);
+            let mut reports = Vec::new();
+            let first = part.run_with_cancel(50, &params, 25, None, &never, |p| reports.push(p));
+            assert_eq!(first.iterations_run, 50);
+            assert_eq!(first.total_iterations, 50);
+            assert!(!first.cancelled);
+            assert!(!first.reached_target);
+            assert_eq!(reports.len(), 2);
+            assert_eq!(reports[0].iteration, 25);
+            assert_eq!(reports[1].iteration, 50);
+            assert!(reports[1].exploitability_chips >= 0.0);
+
+            let ckpt = part.checkpoint();
+            let mut resumed = Solver::from_checkpoint(PublicCard::new(), ckpt)
+                .expect("checkpoint restores cleanly");
+            let second = resumed.continue_solve(70, &params, 35, None, &never, |_| {});
+            assert_eq!(second.iterations_run, 70);
+            assert_eq!(second.total_iterations, 120);
+            assert!(!second.cancelled);
+
+            assert_eq!(resumed.exploitability().chips.to_bits(), full.exploitability().chips.to_bits());
+            assert_eq!(resumed.expected_value(0).to_bits(), full.expected_value(0).to_bits());
+            assert_eq!(resumed.expected_value(1).to_bits(), full.expected_value(1).to_bits());
+            for n in 0..full.game().num_nodes() as u32 {
+                if matches!(full.game().node(n), NodeInfo::Decision { .. }) {
+                    let a: Vec<u32> = resumed.average_strategy(n).into_iter().map(f32::to_bits).collect();
+                    let b: Vec<u32> = full.average_strategy(n).into_iter().map(f32::to_bits).collect();
+                    assert_eq!(a, b, "mode {mode:?} node {n} drifted across checkpoint resume");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn run_with_cancel_stops_promptly_and_preserves_valid_state() {
+        let params = DcfrParams::default();
+        let cancel = AtomicBool::new(false);
+        let mut s = Solver::new(PublicCard::new());
+        let mut seen = 0u64;
+        let out = s.run_with_cancel(1_000, &params, 10, None, &cancel, |p| {
+            seen = p.iteration;
+            if p.iteration >= 30 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(out.cancelled);
+        assert_eq!(out.total_iterations, 30);
+        assert_eq!(out.iterations_run, 30);
+        assert_eq!(seen, 30);
+        let strat = s.average_strategy(1);
+        assert!(strat.iter().all(|v| v.is_finite() && *v >= 0.0));
     }
 }

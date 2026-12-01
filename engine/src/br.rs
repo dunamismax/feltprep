@@ -117,6 +117,38 @@ pub fn best_response_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, prof
     root_value(game, hero, profile, true)
 }
 
+/// Computes `hero`'s exact best-response value (chips per hand) AND records `hero`'s
+/// pure best-response strategy (action-major `Vec<f32>`) at every unlocked `hero`
+/// decision node reached in the tree.
+///
+/// Locked `hero` nodes keep their frozen distribution and are not overwritten in the
+/// returned policy map.
+pub fn best_response_policy<G: Game, P: StrategyProfile>(
+    game: &G,
+    hero: u8,
+    profile: &P,
+) -> (f32, Vec<(u32, Vec<f32>)>) {
+    let root = game.root();
+    let hn = game.combo_count(root, hero);
+    let mut values = vec![0.0f32; hn];
+    let mut policy = Vec::new();
+    let opp_reach = game.root_weights(1 - hero);
+    let on = opp_reach.len();
+
+    let mut br = Br { game, profile, scratch: Scratch::new(), maximize: true, record: Some(&mut policy) };
+    let o_off = br.scratch.alloc(on);
+    let v_off = br.scratch.alloc(hn);
+    br.scratch.buf[o_off..o_off + on].copy_from_slice(opp_reach);
+    br.walk(root, hero, o_off, on, v_off, hn);
+    values.copy_from_slice(&br.scratch.buf[v_off..v_off + hn]);
+
+    let mut total = 0.0f32;
+    for (i, &wi) in game.root_weights(hero).iter().take(hn).enumerate() {
+        total += wi * values[i];
+    }
+    (total / game.normalizer(), policy)
+}
+
 /// Value to `hero` when both players follow `profile`, in chips per hand.
 pub fn expected_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P) -> f32 {
     root_value(game, hero, profile, false)
@@ -172,7 +204,7 @@ pub fn subtree_values<G: Game, P: StrategyProfile>(
     debug_assert_eq!(out.len(), game.combo_count(node, hero));
     let (on, hn) = (opp_reach.len(), out.len());
 
-    let mut br = Br { game, profile, scratch: Scratch::new(), maximize };
+    let mut br = Br { game, profile, scratch: Scratch::new(), maximize, record: None };
     let o_off = br.scratch.alloc(on);
     let v_off = br.scratch.alloc(hn);
     br.scratch.buf[o_off..o_off + on].copy_from_slice(opp_reach);
@@ -206,6 +238,7 @@ struct Br<'a, G: Game, P: StrategyProfile> {
     profile: &'a P,
     scratch: Scratch,
     maximize: bool,
+    record: Option<&'a mut Vec<(u32, Vec<f32>)>>,
 }
 
 impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
@@ -275,15 +308,33 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                 // see `Game::locked_strategy` for what that makes exploitability mean.
                 let lock = g.locked_strategy(node);
                 if self.maximize && lock.is_none() {
-                    for i in 0..hn {
-                        let mut best = self.scratch.buf[evs + i];
-                        for a in 1..num_actions {
-                            let v = self.scratch.buf[evs + a * hn + i];
-                            if v > best {
-                                best = v;
+                    if let Some(rec) = self.record.as_deref_mut() {
+                        let mut strat = vec![0.0f32; size];
+                        for i in 0..hn {
+                            let mut best_a = 0usize;
+                            let mut best = self.scratch.buf[evs + i];
+                            for a in 1..num_actions {
+                                let v = self.scratch.buf[evs + a * hn + i];
+                                if v > best {
+                                    best = v;
+                                    best_a = a;
+                                }
                             }
+                            self.scratch.buf[out + i] = best;
+                            strat[best_a * hn + i] = 1.0;
                         }
-                        self.scratch.buf[out + i] = best;
+                        rec.push((node, strat));
+                    } else {
+                        for i in 0..hn {
+                            let mut best = self.scratch.buf[evs + i];
+                            for a in 1..num_actions {
+                                let v = self.scratch.buf[evs + a * hn + i];
+                                if v > best {
+                                    best = v;
+                                }
+                            }
+                            self.scratch.buf[out + i] = best;
+                        }
                     }
                 } else {
                     let sig = self.scratch.alloc(size);

@@ -298,7 +298,7 @@ impl Solution {
     /// that node **is** the locked distribution. A solution and the locks it was solved
     /// under travel in one file; a file where they disagree is not a solve of the spot it
     /// describes.
-    fn validate_structure(&self) -> Result<(), String> {
+    pub fn validate_structure(&self) -> Result<(), String> {
         let board = self
             .config
             .board_cards()

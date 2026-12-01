@@ -653,6 +653,253 @@ impl NlheGame {
         out
     }
 
+    /// Exact card-removal showdown equity in `[0.0, 1.0]` for each of `hero`'s live
+    /// combos at `node` against `opp_reach` (opponent's reach vector at `node`).
+    ///
+    /// Uses conditional deal weights (`1 / (unseen - 4)` on turn, `2 / ((unseen - 4) *
+    /// (unseen - 5))` on flop unordered pairs) so every compatible hero/opponent pair
+    /// accumulates exact unit runout mass. Combos with zero compatible opponent mass
+    /// return `f32::NAN`, never `0.0`.
+    pub fn showdown_equity(&self, node: u32, hero: u8, opp_reach: &[f32]) -> Vec<f32> {
+        let b = &self.boards[self.node_board[node as usize] as usize];
+        let (h, o) = (hero as usize, 1 - hero as usize);
+        let hero_hands = &b.hands[h];
+        let opp_hands = &b.hands[o];
+        let hn = hero_hands.len();
+        let mass = self.compatible_mass(node, hero, opp_reach);
+        let mut eq_raw = vec![0.0f32; hn];
+
+        match b.board.len() {
+            5 => {
+                if let (Some(hr), Some(or)) = (&b.ranks[h], &b.ranks[o]) {
+                    terminal::showdown_ev_ranked(
+                        hero_hands,
+                        hr,
+                        opp_hands,
+                        or,
+                        opp_reach,
+                        1.0,
+                        0.0,
+                        0.5,
+                        &mut eq_raw,
+                    );
+                } else {
+                    let board5: [Card; 5] = b.board.as_slice().try_into().expect("5-card board");
+                    terminal::showdown_ev(
+                        &board5,
+                        hero_hands,
+                        opp_hands,
+                        opp_reach,
+                        1.0,
+                        0.0,
+                        0.5,
+                        &mut eq_raw,
+                    );
+                }
+            }
+            4 => {
+                let by_mask: HashMap<u64, &BoardData> = self
+                    .boards
+                    .iter()
+                    .filter(|bd| bd.board.len() == 5)
+                    .map(|bd| (cards::mask_of(&bd.board), bd))
+                    .collect();
+                let bmask = cards::mask_of(&b.board);
+                let weight = 1.0f32 / ((NUM_CARDS - 4) - 4) as f32;
+                let mut child_h_idx = Vec::with_capacity(hn);
+                let mut child_h_hands = Vec::with_capacity(hn);
+                let mut child_o_hands = Vec::with_capacity(opp_hands.len());
+                let mut child_o_reach = Vec::with_capacity(opp_hands.len());
+                let mut child_out = Vec::with_capacity(hn);
+                let mut hero_slot_by_combo = vec![u32::MAX; crate::range::NUM_COMBOS];
+                for (slot, &cidx) in b.indices[h].iter().enumerate() {
+                    hero_slot_by_combo[cidx as usize] = slot as u32;
+                }
+                let mut opp_reach_by_combo = vec![0.0f32; crate::range::NUM_COMBOS];
+                for (&cidx, &r) in b.indices[o].iter().zip(opp_reach) {
+                    opp_reach_by_combo[cidx as usize] = r;
+                }
+
+                for river in 0..NUM_CARDS as u8 {
+                    let rmask = cards::card_mask(river);
+                    if bmask & rmask != 0 {
+                        continue;
+                    }
+                    let full_mask = bmask | rmask;
+                    if let Some(rb) = by_mask.get(&full_mask) {
+                        if let (Some(hr), Some(or)) = (&rb.ranks[h], &rb.ranks[o]) {
+                            child_o_reach.clear();
+                            for &cidx in &rb.indices[o] {
+                                child_o_reach.push(opp_reach_by_combo[cidx as usize] * weight);
+                            }
+                            child_out.resize(rb.hands[h].len(), 0.0);
+                            terminal::showdown_ev_ranked(
+                                &rb.hands[h],
+                                hr,
+                                &rb.hands[o],
+                                or,
+                                &child_o_reach,
+                                1.0,
+                                0.0,
+                                0.5,
+                                &mut child_out,
+                            );
+                            for (&cidx, &val) in rb.indices[h].iter().zip(&child_out) {
+                                let slot = hero_slot_by_combo[cidx as usize];
+                                if slot != u32::MAX {
+                                    eq_raw[slot as usize] += val;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    // Fallback when the 5-card board was not materialized in `self.boards`.
+                    child_h_idx.clear();
+                    child_h_hands.clear();
+                    for (slot, &hand) in hero_hands.iter().enumerate() {
+                        if hand.0 != river && hand.1 != river {
+                            child_h_idx.push(slot);
+                            child_h_hands.push(hand);
+                        }
+                    }
+                    child_o_hands.clear();
+                    child_o_reach.clear();
+                    for (&hand, &r) in opp_hands.iter().zip(opp_reach) {
+                        if hand.0 != river && hand.1 != river {
+                            child_o_hands.push(hand);
+                            child_o_reach.push(r * weight);
+                        }
+                    }
+                    let board5 = [b.board[0], b.board[1], b.board[2], b.board[3], river];
+                    child_out.resize(child_h_hands.len(), 0.0);
+                    terminal::showdown_ev(
+                        &board5,
+                        &child_h_hands,
+                        &child_o_hands,
+                        &child_o_reach,
+                        1.0,
+                        0.0,
+                        0.5,
+                        &mut child_out,
+                    );
+                    for (&slot, &val) in child_h_idx.iter().zip(&child_out) {
+                        eq_raw[slot] += val;
+                    }
+                }
+            }
+            3 => {
+                let by_mask: HashMap<u64, &BoardData> = self
+                    .boards
+                    .iter()
+                    .filter(|bd| bd.board.len() == 5)
+                    .map(|bd| (cards::mask_of(&bd.board), bd))
+                    .collect();
+                let bmask = cards::mask_of(&b.board);
+                // C(49 - 4, 2) = 45 * 44 / 2 = 990 live unordered turn+river pairs per compatible combo pair.
+                let weight = 2.0f32 / (((NUM_CARDS - 3) - 4) * ((NUM_CARDS - 4) - 4)) as f32;
+                let mut hero_slot_by_combo = vec![u32::MAX; crate::range::NUM_COMBOS];
+                for (slot, &cidx) in b.indices[h].iter().enumerate() {
+                    hero_slot_by_combo[cidx as usize] = slot as u32;
+                }
+                let mut opp_reach_by_combo = vec![0.0f32; crate::range::NUM_COMBOS];
+                for (&cidx, &r) in b.indices[o].iter().zip(opp_reach) {
+                    opp_reach_by_combo[cidx as usize] = r;
+                }
+                let mut child_h_idx = Vec::with_capacity(hn);
+                let mut child_h_hands = Vec::with_capacity(hn);
+                let mut child_o_hands = Vec::with_capacity(opp_hands.len());
+                let mut child_o_reach = Vec::with_capacity(opp_hands.len());
+                let mut child_out = Vec::with_capacity(hn);
+
+                for turn in 0..NUM_CARDS as u8 {
+                    let tmask = cards::card_mask(turn);
+                    if bmask & tmask != 0 {
+                        continue;
+                    }
+                    for river in (turn + 1)..NUM_CARDS as u8 {
+                        let rmask = cards::card_mask(river);
+                        if bmask & rmask != 0 {
+                            continue;
+                        }
+                        let full_mask = bmask | tmask | rmask;
+                        if let Some(rb) = by_mask.get(&full_mask) {
+                            if let (Some(hr), Some(or)) = (&rb.ranks[h], &rb.ranks[o]) {
+                                child_o_reach.clear();
+                                for &cidx in &rb.indices[o] {
+                                    child_o_reach.push(opp_reach_by_combo[cidx as usize] * weight);
+                                }
+                                child_out.resize(rb.hands[h].len(), 0.0);
+                                terminal::showdown_ev_ranked(
+                                    &rb.hands[h],
+                                    hr,
+                                    &rb.hands[o],
+                                    or,
+                                    &child_o_reach,
+                                    1.0,
+                                    0.0,
+                                    0.5,
+                                    &mut child_out,
+                                );
+                                for (&cidx, &val) in rb.indices[h].iter().zip(&child_out) {
+                                    let slot = hero_slot_by_combo[cidx as usize];
+                                    if slot != u32::MAX {
+                                        eq_raw[slot as usize] += val;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        child_h_idx.clear();
+                        child_h_hands.clear();
+                        for (slot, &hand) in hero_hands.iter().enumerate() {
+                            if hand.0 != turn
+                                && hand.1 != turn
+                                && hand.0 != river
+                                && hand.1 != river
+                            {
+                                child_h_idx.push(slot);
+                                child_h_hands.push(hand);
+                            }
+                        }
+                        child_o_hands.clear();
+                        child_o_reach.clear();
+                        for (&hand, &r) in opp_hands.iter().zip(opp_reach) {
+                            if hand.0 != turn
+                                && hand.1 != turn
+                                && hand.0 != river
+                                && hand.1 != river
+                            {
+                                child_o_hands.push(hand);
+                                child_o_reach.push(r * weight);
+                            }
+                        }
+                        let board5 = [b.board[0], b.board[1], b.board[2], turn, river];
+                        child_out.resize(child_h_hands.len(), 0.0);
+                        terminal::showdown_ev(
+                            &board5,
+                            &child_h_hands,
+                            &child_o_hands,
+                            &child_o_reach,
+                            1.0,
+                            0.0,
+                            0.5,
+                            &mut child_out,
+                        );
+                        for (&slot, &val) in child_h_idx.iter().zip(&child_out) {
+                            eq_raw[slot] += val;
+                        }
+                    }
+                }
+            }
+            n => panic!("unexpected board length {n} at node {node}"),
+        }
+
+        for (v, m) in eq_raw.iter_mut().zip(&mass) {
+            *v = if *m > 0.0 { (*v / *m).clamp(0.0, 1.0) } else { f32::NAN };
+        }
+        eq_raw
+    }
+
     /// Per-combo EV in chips for `hero` at the root under `profile`, one entry per root
     /// combo slot in [`NlheGame::live_combos`] order.
     ///

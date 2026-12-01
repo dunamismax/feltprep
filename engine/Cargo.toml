@@ -4,18 +4,23 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["parallel"]
+default = ["parallel", "binary"]
 # Fork the CFR traversal across chance-node outcomes with rayon. Off for
 # wasm32-unknown-unknown, where thread spawning panics; the sequential branch in
 # `cfr::Cfr::walk` is then the only path and results are unchanged (the parallel
 # branch is bit-identical to it by construction — see the `cfr` module docs).
 parallel = ["dep:rayon"]
+# Compact zstd-compressed `.fpsol` binary archive with SHA-256 integrity checks.
+# Disabled on wasm32 (`default-features = false` in `wasm/Cargo.toml`).
+binary = ["dep:zstd", "dep:sha2"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = { version = "0.10", optional = true }
 toml = "0.8"
+zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
 rand = "0.8"

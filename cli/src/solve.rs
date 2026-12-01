@@ -177,7 +177,15 @@ pub fn run(args: SolveArgs) -> Result<(), String> {
 
     if let Some(out) = args.out {
         let sol = Solution::from_solver(&solver, wall_seconds);
-        sol.save(&out)?;
+        let is_fpsol = out
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("fpsol"));
+        if is_fpsol {
+            sol.save_fpsol(&out)?;
+        } else {
+            sol.save(&out)?;
+        }
         println!("wrote {}", out.display());
     }
     Ok(())

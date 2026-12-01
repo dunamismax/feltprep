@@ -69,6 +69,17 @@ Each row ran in its own fresh process (`./target/release/solver bench`) so peak 
 2. **`i16` cuts peak RAM by 44% on large flops, but deterministic rounding introduces a convergence floor.** On `river-srp` and `turn-srp`, deterministic `i16` quantization stalls near `~0.46–0.48%` pot while `f32` sails cleanly below `0.10%` in 425 iterations. Root EVs remain within `~0.003` chips (`< 0.02%` pot). This motivates Phase 5 (`P5.4`) benchmarking stochastic `i16` rounding and PCFR+.
 3. **Sequential best-response reports are ~6% of wall time at `report-every = 50`.** On `flop-srp (f32)`, 8 BR reports took `23.20 s` (`~2.90 s` per report). Parallelizing BR across chance nodes (`P5.2`) will allow much smoother live SSE convergence curves in the web UI.
 
+## `.fpsol` binary archive vs JSON (`P0.3`)
+
+Measured with `nice -n 19 cargo run -p engine --release --locked --example bench_fpsol` (lossless bit-identical round-trip, `FLAG_ZSTD | FLAG_F32_SHUFFLE` 4-lane IEEE-754 byte shuffle, zstd level 6, SHA-256 verified before decompression, full `Solution::validate_structure` guard on every load):
+
+| Solution | Decision nodes | JSON size | `.fpsol` size | Ratio | JSON load (best) | `.fpsol` load (best / median) | `.fpsol` encode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fixture-turn.json` (Turn SRP) | 1,061 | 10.75 MiB (`11,268,478 B`) | **2.64 MiB** (`2,772,901 B`) | **4.06×** | 29.51 ms | **7.18 ms / 7.59 ms** | 27.85 ms |
+| `flop-small.toml` (100 iters) | 68,751 | 89.95 MiB (`94,321,893 B`) | **6.69 MiB** (`7,018,281 B`) | **13.44×** | 272.39 ms | **33.06 ms / 35.19 ms** | 110.33 ms |
+
+Turn `.fpsol` load is **7.18 ms** (well under the `< 50 ms` target) and flop archives compress **13.44×** smaller than JSON while loading **8.2×** faster.
+
 ## Reproduction commands
 
 ```sh
