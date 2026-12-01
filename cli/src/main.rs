@@ -9,11 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(
-    name = "solver",
-    version,
-    about = "Heads-up NLHE postflop GTO solver, for chipEV or tournament ICM"
-)]
+#[command(name = "solver", version, about = "Heads-up NLHE postflop GTO solver, for chipEV or tournament ICM")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -112,9 +112,7 @@ struct BenchSummary {
 fn parse_targets(raw: &str) -> Result<Vec<f64>, String> {
     let mut vals = Vec::new();
     for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let v: f64 = part
-            .parse()
-            .map_err(|e| format!("invalid target '{part}': {e}"))?;
+        let v: f64 = part.parse().map_err(|e| format!("invalid target '{part}': {e}"))?;
         if !v.is_finite() || v <= 0.0 {
             return Err(format!("target must be finite and > 0, got {v}"));
         }
@@ -139,8 +137,7 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
     let targets = parse_targets(&args.targets)?;
     let tightest_target = *targets.last().expect("targets non-empty");
 
-    let text = std::fs::read_to_string(&args.config)
-        .map_err(|e| format!("cannot read {:?}: {e}", args.config))?;
+    let text = std::fs::read_to_string(&args.config).map_err(|e| format!("cannot read {:?}: {e}", args.config))?;
     let mut cfg = SolveConfig::from_toml_str(&text)?;
     if let Some(m) = args.max_iterations {
         cfg.max_iterations = m;
@@ -297,14 +294,8 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
         summary.storage_bytes,
         mib(summary.chance_map_bytes as u64),
         summary.chance_map_bytes,
-        summary
-            .peak_rss_bytes
-            .map(|b| format!("{:.2} MiB ({b} B)", mib(b)))
-            .unwrap_or_else(|| "n/a".into()),
-        summary
-            .current_rss_bytes
-            .map(|b| format!("{:.2} MiB ({b} B)", mib(b)))
-            .unwrap_or_else(|| "n/a".into())
+        summary.peak_rss_bytes.map(|b| format!("{:.2} MiB ({b} B)", mib(b))).unwrap_or_else(|| "n/a".into()),
+        summary.current_rss_bytes.map(|b| format!("{:.2} MiB ({b} B)", mib(b))).unwrap_or_else(|| "n/a".into())
     );
     println!("targets:");
     for c in &summary.targets {

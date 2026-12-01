@@ -181,18 +181,12 @@ mod platform {
 
     extern "system" {
         fn GetCurrentProcess() -> isize;
-        fn K32GetProcessMemoryInfo(
-            process: isize,
-            counters: *mut ProcessMemoryCounters,
-            cb: u32,
-        ) -> i32;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
     }
 
     pub(super) fn process_memory() -> Option<ProcessMemory> {
-        let mut c = ProcessMemoryCounters {
-            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
-            ..Default::default()
-        };
+        let mut c =
+            ProcessMemoryCounters { cb: std::mem::size_of::<ProcessMemoryCounters>() as u32, ..Default::default() };
         // SAFETY: `c` matches `PROCESS_MEMORY_COUNTERS` and `cb` is its byte size;
         // `GetCurrentProcess()` always returns a valid pseudo-handle.
         let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
@@ -241,9 +235,6 @@ mod tests {
         std::hint::black_box(&buf);
 
         let after = peak_rss_bytes().expect("peak RSS available");
-        assert!(
-            after >= 16 * 1024 * 1024,
-            "peak RSS ({after} B) should be at least the 16 MiB touched buffer"
-        );
+        assert!(after >= 16 * 1024 * 1024, "peak RSS ({after} B) should be at least the 16 MiB touched buffer");
     }
 }
