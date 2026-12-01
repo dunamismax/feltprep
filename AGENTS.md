@@ -256,6 +256,8 @@ These invariants are hard-won (several directly from `reference/postflop-docs/DE
 - **SSE streams in Playwright / Axum tests.** Flush initial SSE headers/events immediately and send periodic keepalives; close EventSource cleanly on route teardown so Chromium/WebKit don't hang waiting for idle connections.
 - **Bound every wait by wall-clock time, not ticks.** Never wait solely on event-loop turns or tight poll loops without a timeout.
 - **Test DB isolation.** `FELTPREP_TEST_DATABASE_URL` must point to a disposable database whose name contains `test` (guarded in code so tests refuse to touch a production database). Clean up temp `.fpsol` directories via `tempfile::TempDir`.
+- **Server tests need PostgreSQL.** `server/tests/api.rs` skips (and passes) when `FELTPREP_TEST_DATABASE_URL` is unset, so always set it locally: `createdb feltprep_test`, then `FELTPREP_TEST_DATABASE_URL=postgres://localhost/feltprep_test cargo test --release -p feltprep-server --locked`. Each test runs in its own throwaway schema; CI sets the variable via a `postgres:18` service.
+- **sqlx 0.9 accepts only literal SQL.** `sqlx::query(&format!(...))` does not compile. Build shared column lists with `concat!` macros (see `select_jobs!` in `server/src/routes/solves.rs`); reserve `sqlx::AssertSqlSafe` for identifiers that never come from a request (test schema names).
 - **Caddy CSP 304 trap.** If serving static HTML behind Caddy, ensure CSP headers are consistent across `200` and `304` responses (or embedded deterministically) and verified in `pnpm e2e:live` across hard reload and cached reload!
 
 ## 10. The live server

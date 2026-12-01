@@ -215,6 +215,23 @@ pub enum CheckpointArray {
     I16 { data: Vec<i16>, scales: Vec<f32> },
 }
 
+/// Borrowed form of [`CheckpointArray`]; see [`Solver::checkpoint_view`].
+#[derive(Clone, Copy, Debug)]
+pub enum CheckpointArrayRef<'a> {
+    F32(&'a [f32]),
+    I16 { data: &'a [i16], scales: &'a [f32] },
+}
+
+impl CheckpointArray {
+    /// Borrows this array as a [`CheckpointArrayRef`].
+    pub fn as_ref(&self) -> CheckpointArrayRef<'_> {
+        match self {
+            CheckpointArray::F32(v) => CheckpointArrayRef::F32(v),
+            CheckpointArray::I16 { data, scales } => CheckpointArrayRef::I16 { data, scales },
+        }
+    }
+}
+
 /// Lossless warm-start checkpoint of a [`Solver`]'s cumulative regrets, cumulative
 /// strategy sums, and iteration counter.
 ///
@@ -280,6 +297,13 @@ enum Array {
 }
 
 impl Array {
+    fn view(&self) -> CheckpointArrayRef<'_> {
+        match self {
+            Array::F32(v) => CheckpointArrayRef::F32(v),
+            Array::I16 { data, scales } => CheckpointArrayRef::I16 { data, scales },
+        }
+    }
+
     fn new(mode: StorageMode, entries: usize, nodes: usize) -> Array {
         match mode {
             StorageMode::F32 => Array::F32(vec![0.0; entries]),
@@ -685,6 +709,13 @@ impl<G: Game> Solver<G> {
             regrets: clone_array(&self.regrets),
             strat_sum: clone_array(&self.strat_sum),
         }
+    }
+
+    /// Borrowed view of the solver's two accumulator arrays (`regrets`, `strat_sum`),
+    /// for encoding a checkpoint to disk without cloning arrays that can run to
+    /// gigabytes on a flop tree. Same data [`Solver::checkpoint`] copies out.
+    pub fn checkpoint_view(&self) -> (CheckpointArrayRef<'_>, CheckpointArrayRef<'_>) {
+        (self.regrets.view(), self.strat_sum.view())
     }
 
     /// Restores a [`Solver`] from a [`SolverCheckpoint`] against `game`, validating that

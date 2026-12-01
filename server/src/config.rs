@@ -1,0 +1,231 @@
+//! Runtime configuration, read from `FELTPREP_*` environment variables (plus a few
+//! command-line overrides in `main.rs`).
+//!
+//! Every limit has a conservative default sized for the shared `ubuntu-vm` host (D-8);
+//! self-hosters raise them in their own environment.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+/// The two deployment modes (D-14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// MIT self-hosting: every endpoint is open to the single local operator.
+    Selfhost,
+    /// `feltprep.com`: compute and private storage need sign-in plus a subscription.
+    Hosted,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Selfhost => "selfhost",
+            Mode::Hosted => "hosted",
+        }
+    }
+}
+
+/// Everything the server needs to start.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub mode: Mode,
+    pub bind: SocketAddr,
+    pub database_url: String,
+    /// Root for `.fpsol` archives (`solutions/`) and warm-start checkpoints (`checkpoints/`).
+    pub data_dir: PathBuf,
+    /// Optional static web bundle to serve at `/` (local and Docker runs; Caddy serves
+    /// it on `ubuntu-vm`).
+    pub static_dir: Option<PathBuf>,
+    /// Read-only candidate check mode (`FELTPREP_CANDIDATE=1`): never mutate jobs, run
+    /// migrations, or start solves.
+    pub candidate: bool,
+    /// Apply pending migrations at startup. Defaults on in `selfhost`, off in `hosted`,
+    /// where the migration role runs `feltprep-api migrate` instead.
+    pub auto_migrate: bool,
+    /// Git revision reported by `/healthz`.
+    pub revision: String,
+    /// Admission budget for solver working sets, in bytes.
+    pub max_solve_mem_bytes: u64,
+    pub max_concurrent_solves: usize,
+    /// Most jobs that may wait behind the running ones.
+    pub max_queue_len: usize,
+    /// Size of the dedicated Rayon pool that runs every solve.
+    pub threads: usize,
+    /// Ceiling on `max_iterations` (and on resume's additional iterations).
+    pub max_iterations: u64,
+    /// Request body cap for JSON endpoints.
+    pub max_body_bytes: usize,
+    /// Extra origins allowed on unsafe methods besides the request's own host.
+    pub allowed_origins: Vec<String>,
+    /// Take the client address from the last `X-Forwarded-For` hop (behind Caddy).
+    pub trust_proxy: bool,
+    /// General API requests per minute per client.
+    pub rate_limit_per_min: u32,
+    /// Preflight / solve / resume requests per minute per client.
+    pub compute_rate_limit_per_min: u32,
+    /// Seconds a finished job stays in memory for status and SSE replay.
+    pub job_retention_secs: u64,
+    /// Seconds between SSE keepalive comments.
+    pub sse_keepalive_secs: u64,
+}
+
+pub const DEFAULT_BIND: &str = "127.0.0.1:4326";
+
+impl Config {
+    /// Reads configuration from the process environment.
+    pub fn from_env() -> Result<Config, String> {
+        Config::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Reads configuration through `get`, so tests can supply a fake environment.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Config, String> {
+        let var = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let mode = match var("FELTPREP_MODE").as_deref() {
+            None | Some("selfhost") => Mode::Selfhost,
+            Some("hosted") => Mode::Hosted,
+            Some(other) => return Err(format!("FELTPREP_MODE must be `selfhost` or `hosted`, got `{other}`")),
+        };
+        let bind = var("FELTPREP_BIND")
+            .unwrap_or_else(|| DEFAULT_BIND.to_string())
+            .parse::<SocketAddr>()
+            .map_err(|e| format!("FELTPREP_BIND: {e}"))?;
+        let database_url = var("DATABASE_URL").ok_or("DATABASE_URL is required")?;
+        let data_dir = PathBuf::from(var("FELTPREP_DATA_DIR").unwrap_or_else(|| "./artifacts/data".to_string()));
+        let static_dir = var("FELTPREP_STATIC_DIR").map(PathBuf::from);
+        let candidate = parse_bool(&var, "FELTPREP_CANDIDATE", false)?;
+        let auto_migrate = parse_bool(&var, "FELTPREP_AUTO_MIGRATE", mode == Mode::Selfhost)?;
+        let revision = var("FELTPREP_REVISION")
+            .or_else(|| option_env!("FELTPREP_REVISION").map(str::to_string))
+            .unwrap_or_else(|| "dev".to_string());
+        let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+
+        let cfg = Config {
+            mode,
+            bind,
+            database_url,
+            data_dir,
+            static_dir,
+            candidate,
+            auto_migrate,
+            revision,
+            max_solve_mem_bytes: parse_num::<u64>(&var, "FELTPREP_MAX_SOLVE_MEM_MB", 4096)?.saturating_mul(1 << 20),
+            max_concurrent_solves: parse_num(&var, "FELTPREP_MAX_CONCURRENT_SOLVES", 1)?,
+            max_queue_len: parse_num(&var, "FELTPREP_MAX_QUEUE_LEN", 4)?,
+            threads: parse_num(&var, "FELTPREP_THREADS", default_threads)?,
+            max_iterations: parse_num(&var, "FELTPREP_MAX_ITERATIONS", 5000)?,
+            max_body_bytes: parse_num(&var, "FELTPREP_MAX_BODY_BYTES", 1 << 20)?,
+            allowed_origins: var("FELTPREP_ALLOWED_ORIGINS")
+                .map(|v| {
+                    v.split(',').map(|o| o.trim().trim_end_matches('/').to_string()).filter(|o| !o.is_empty()).collect()
+                })
+                .unwrap_or_default(),
+            trust_proxy: parse_bool(&var, "FELTPREP_TRUST_PROXY", false)?,
+            rate_limit_per_min: parse_num(&var, "FELTPREP_RATE_LIMIT_PER_MIN", 600)?,
+            compute_rate_limit_per_min: parse_num(&var, "FELTPREP_COMPUTE_RATE_LIMIT_PER_MIN", 30)?,
+            job_retention_secs: parse_num(&var, "FELTPREP_JOB_RETENTION_SECS", 3600)?,
+            sse_keepalive_secs: parse_num(&var, "FELTPREP_SSE_KEEPALIVE_SECS", 15)?,
+        };
+        cfg.check()?;
+        Ok(cfg)
+    }
+
+    /// Rejects values the server cannot run with.
+    pub fn check(&self) -> Result<(), String> {
+        if self.max_concurrent_solves == 0 {
+            return Err("FELTPREP_MAX_CONCURRENT_SOLVES must be at least 1".into());
+        }
+        if self.threads == 0 {
+            return Err("FELTPREP_THREADS must be at least 1".into());
+        }
+        if self.max_iterations == 0 {
+            return Err("FELTPREP_MAX_ITERATIONS must be at least 1".into());
+        }
+        if self.max_solve_mem_bytes == 0 {
+            return Err("FELTPREP_MAX_SOLVE_MEM_MB must be at least 1".into());
+        }
+        if self.max_body_bytes < 1024 {
+            return Err("FELTPREP_MAX_BODY_BYTES must be at least 1024".into());
+        }
+        if self.rate_limit_per_min == 0 || self.compute_rate_limit_per_min == 0 {
+            return Err("rate limits must be at least 1 per minute".into());
+        }
+        if self.sse_keepalive_secs == 0 {
+            return Err("FELTPREP_SSE_KEEPALIVE_SECS must be at least 1".into());
+        }
+        Ok(())
+    }
+
+    pub fn memory_budget_mb(&self) -> u64 {
+        self.max_solve_mem_bytes >> 20
+    }
+}
+
+fn parse_bool(var: &impl Fn(&str) -> Option<String>, key: &str, default: bool) -> Result<bool, String> {
+    match var(key).as_deref() {
+        None => Ok(default),
+        Some("1" | "true" | "yes" | "on") => Ok(true),
+        Some("0" | "false" | "no" | "off") => Ok(false),
+        Some(other) => Err(format!("{key} must be a boolean (1/0, true/false), got `{other}`")),
+    }
+}
+
+fn parse_num<T: std::str::FromStr>(var: &impl Fn(&str) -> Option<String>, key: &str, default: T) -> Result<T, String>
+where
+    T::Err: std::fmt::Display,
+{
+    match var(key) {
+        None => Ok(default),
+        Some(v) => v.parse::<T>().map_err(|e| format!("{key}: {e} (got `{v}`)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Config::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn defaults_are_selfhost_on_loopback_4326() {
+        let c = cfg(&[("DATABASE_URL", "postgres://x/feltprep")]).unwrap();
+        assert_eq!(c.mode, Mode::Selfhost);
+        assert_eq!(c.bind.to_string(), "127.0.0.1:4326");
+        assert!(c.auto_migrate, "selfhost migrates itself by default");
+        assert!(!c.candidate);
+        assert_eq!(c.memory_budget_mb(), 4096);
+        assert_eq!(c.max_concurrent_solves, 1);
+    }
+
+    #[test]
+    fn hosted_mode_does_not_auto_migrate_and_parses_limits() {
+        let c = cfg(&[
+            ("DATABASE_URL", "postgres://x/feltprep"),
+            ("FELTPREP_MODE", "hosted"),
+            ("FELTPREP_MAX_SOLVE_MEM_MB", "512"),
+            ("FELTPREP_ALLOWED_ORIGINS", "https://feltprep.com/, https://www.feltprep.com"),
+            ("FELTPREP_TRUST_PROXY", "1"),
+        ])
+        .unwrap();
+        assert_eq!(c.mode, Mode::Hosted);
+        assert!(!c.auto_migrate);
+        assert_eq!(c.max_solve_mem_bytes, 512 << 20);
+        assert_eq!(c.allowed_origins, vec!["https://feltprep.com", "https://www.feltprep.com"]);
+        assert!(c.trust_proxy);
+    }
+
+    #[test]
+    fn bad_values_are_refused_loudly() {
+        assert!(cfg(&[]).unwrap_err().contains("DATABASE_URL"));
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_MODE", "public")]).unwrap_err().contains("FELTPREP_MODE"));
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_THREADS", "0")]).unwrap_err().contains("THREADS"));
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_CANDIDATE", "maybe")]).unwrap_err().contains("boolean"));
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_MAX_QUEUE_LEN", "-1")]).is_err());
+    }
+}

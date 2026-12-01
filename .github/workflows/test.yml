@@ -42,14 +42,30 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: feltprep
+          POSTGRES_PASSWORD: feltprep
+          POSTGRES_DB: feltprep_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feltprep -d feltprep_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       CARGO_TERM_COLOR: always
+      FELTPREP_TEST_DATABASE_URL: postgres://feltprep:feltprep@localhost:5432/feltprep_test
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.99.1"
           components: rustfmt, clippy
 
       - name: Cache Cargo registry and target
@@ -61,7 +77,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run release workspace tests
+      - name: Run release workspace tests (server integration tests use PostgreSQL 18)
         run: cargo test --release --workspace --locked
 
       - name: Verify sequential / no-default-features fingerprints

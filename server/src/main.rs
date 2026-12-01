@@ -1,0 +1,197 @@
+//! `feltprep-api` entry point.
+//!
+//! ```text
+//! feltprep-api [serve] [--bind ADDR] [--static-dir DIR]   # default: serve
+//! feltprep-api migrate                                    # apply migrations and exit
+//! ```
+//!
+//! Configuration comes from `FELTPREP_*` environment variables (see `config.rs` and
+//! `docs/api.md`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use feltprep_server::config::Config;
+use feltprep_server::jobs::{JobManager, Limits};
+use feltprep_server::state::AppState;
+use feltprep_server::{db, router};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(name = "feltprep-api", version, about = "FeltPrep solver API server")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// Listen address (overrides FELTPREP_BIND).
+    #[arg(long, global = true)]
+    bind: Option<SocketAddr>,
+    /// Serve a static web bundle at `/` (overrides FELTPREP_STATIC_DIR).
+    #[arg(long, global = true)]
+    static_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the HTTP server (default).
+    Serve,
+    /// Apply pending database migrations and exit.
+    Migrate,
+}
+
+/// How long shutdown waits for running solves to write their snapshots.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(60);
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_env("FELTPREP_LOG")
+                .unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=info")),
+        )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_writer(std::io::stderr)
+        .init();
+
+    let mut config = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("feltprep-api: configuration error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(b) = cli.bind {
+        config.bind = b;
+    }
+    if let Some(d) = cli.static_dir {
+        config.static_dir = Some(d);
+    }
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("feltprep-api: cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = runtime.block_on(async move {
+        match cli.command {
+            Some(Command::Migrate) => migrate(&config).await,
+            Some(Command::Serve) | None => serve(config).await,
+        }
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn migrate(config: &Config) -> Result<(), String> {
+    let pool = db::connect(&config.database_url, None)
+        .await
+        .map_err(|e| format!("database: {}", feltprep_server::error::db_error_kind(&e)))?;
+    db::MIGRATOR.run(&pool).await.map_err(|e| format!("migration failed: {e}"))?;
+    tracing::info!("migrations applied");
+    Ok(())
+}
+
+async fn serve(config: Config) -> Result<(), String> {
+    let pool = db::connect(&config.database_url, None)
+        .await
+        .map_err(|e| format!("cannot connect to the database ({})", feltprep_server::error::db_error_kind(&e)))?;
+
+    if config.candidate {
+        tracing::info!("candidate mode: read-only checks only (no migrations, no job changes, no solves)");
+    } else {
+        if config.auto_migrate {
+            db::MIGRATOR.run(&pool).await.map_err(|e| format!("migration failed: {e}"))?;
+        }
+        if db::schema_status(&pool).await != "ok" {
+            return Err("database schema is not up to date; run `feltprep-api migrate`".into());
+        }
+        let n = JobManager::reconcile_interrupted(&pool)
+            .await
+            .map_err(|e| format!("cannot reconcile jobs ({})", feltprep_server::error::db_error_kind(&e)))?;
+        if n > 0 {
+            tracing::warn!(jobs = n, "marked jobs interrupted by the previous shutdown as failed");
+        }
+    }
+
+    let jobs = JobManager::new(
+        pool.clone(),
+        config.data_dir.clone(),
+        config.threads,
+        Limits {
+            max_solve_mem_bytes: config.max_solve_mem_bytes,
+            max_concurrent_solves: config.max_concurrent_solves,
+            max_queue_len: config.max_queue_len,
+            retention: Duration::from_secs(config.job_retention_secs),
+        },
+        !config.candidate,
+    )?;
+    if !config.candidate {
+        jobs.prepare_dirs().map_err(|e| format!("cannot create data directories: {e}"))?;
+        let sweeper = jobs.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                sweeper.sweep();
+            }
+        });
+    }
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let bind = config.bind;
+    tracing::info!(
+        %bind,
+        mode = config.mode.as_str(),
+        revision = %config.revision,
+        threads = config.threads,
+        memory_budget_mb = config.memory_budget_mb(),
+        "feltprep-api starting"
+    );
+    let state = AppState::new(config, pool.clone(), jobs.clone(), shutdown_rx);
+    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("cannot bind {bind}: {e}"))?;
+
+    let drain_jobs = jobs.clone();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            tracing::info!("shutdown requested; cancelling solves and closing streams");
+            let _ = shutdown_tx.send(true);
+            drain_jobs.shutdown(SHUTDOWN_GRACE).await;
+        })
+        .await
+        .map_err(|e| format!("server error: {e}"))?;
+    pool.close().await;
+    tracing::info!("feltprep-api stopped");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+}

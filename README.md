@@ -44,8 +44,8 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 
 | Phase | What | Status |
 | --- | --- | --- |
-| 0 | Baseline, measurements, and repository foundation: upstream seed, river/turn/flop benchmarks, server-ready engine APIs + `.fpsol`, CI, SvelteKit 3 + Svelte 5 + design kit | **In progress** (`P0.1` done; `P0.2` next) |
-| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Google OAuth + email login + hosted subscription guard | Planned |
+| 0 | Baseline, measurements, and repository foundation: upstream seed, river/turn/flop benchmarks, server-ready engine APIs + `.fpsol`, CI, SvelteKit 3 + Svelte 5 + design kit | Implemented (`P0.1`–`P0.4`); closes on first green CI |
+| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Google OAuth + email login + hosted subscription guard | **In progress** (`P1.1`, `P1.2` done; `P1.3` next) |
 | 2 | First complete workflow, live launch at `feltprep.com` & Stripe billing: Study Workbench, one-screen Custom Setup, Save/Reopen Library + Sign-in UI, River/Turn/Flop E2E, live `hosted` deploy on `ubuntu-vm`, Stripe subscriptions & portal | Planned *(First Release Goal)* |
 | 3 | Best-in-class study tools: Studio Range Editor, interactive Node Locking + instant Max-Exploit BR, Side-by-Side Compare + ChipEV vs ICM, Hand Categories / Equity / Blockers, Trainer | Planned |
 | 4 | Aggregate flop reports: canonical subsets (25/47/95/184/1,755 flops), crash-resumable batch runner, texture & hand-class grouping, report comparison, best-size sweep | Planned |
@@ -87,12 +87,23 @@ cargo run -p engine --release --locked --example solve_flop -- \
   engine/examples/configs/milestone4.toml 400
 ```
 
+## Run the API server locally
+
+`feltprep-api` needs PostgreSQL 18. In `selfhost` mode it applies its migrations at startup. The full HTTP + SSE contract is in [docs/api.md](docs/api.md).
+
+```sh
+createdb feltprep
+DATABASE_URL=postgres://localhost/feltprep FELTPREP_DATA_DIR=./artifacts/data \
+  cargo run -p feltprep-server --release --locked -- --static-dir web/build
+curl -s http://127.0.0.1:4326/healthz
+```
+
 ## Repository layout
 
 ```text
 feltprep/
 ├── AGENTS.md, BUILD.md, README.md  Working manual, build tracker, project overview
-├── Cargo.toml, Cargo.lock          Rust workspace (engine, cli, wasm; server in Phase 1)
+├── Cargo.toml, Cargo.lock          Rust workspace (engine, cli, server, wasm)
 ├── rust-toolchain.toml             Pinned Rust 1.99.1 toolchain
 ├── LICENSE, licenses/              MIT license and upstream third-party notices
 ├── engine/                         Pure Rust postflop GTO solver library & tests

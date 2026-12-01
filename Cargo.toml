@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "cli", "wasm"]
+members = ["engine", "cli", "server", "wasm"]
 exclude = ["reference/gtopen"]
 resolver = "2"
 
