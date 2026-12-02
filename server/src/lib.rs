@@ -9,6 +9,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod db;
+pub mod email;
 pub mod error;
 pub mod extract;
 pub mod jobs;
@@ -33,6 +34,12 @@ pub fn router(state: AppState) -> Router {
     let standard = Router::new()
         .route("/healthz", get(routes::health::healthz))
         .route("/api/v1/config", get(routes::meta::config))
+        .route("/api/v1/auth/me", get(routes::auth::me))
+        .route("/api/v1/auth/logout", post(routes::auth::logout))
+        .route("/api/v1/auth/email/start", post(routes::auth::email_start))
+        .route("/api/v1/auth/email/verify", post(routes::auth::email_verify))
+        .route("/api/v1/auth/google/start", get(routes::auth::google_start))
+        .route("/api/v1/auth/google/callback", get(routes::auth::google_callback))
         .route("/api/v1/preflight", post(routes::solves::preflight))
         .route("/api/v1/solves", post(routes::solves::create).get(routes::solves::list))
         .route("/api/v1/solves/{id}", get(routes::solves::get))

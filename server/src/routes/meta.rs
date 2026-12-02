@@ -18,9 +18,8 @@ pub async fn config(State(state): State<AppState>) -> Json<Value> {
         "revision": cfg.revision,
         "mode": cfg.mode,
         "auth": {
-            // Sessions land with P1.4; until then a hosted server allows no solves.
             "required_for_solve": cfg.mode == Mode::Hosted,
-            "providers": [],
+            "providers": cfg.enabled_auth_providers(),
         },
         "limits": {
             "memory_budget_mb": cfg.memory_budget_mb(),

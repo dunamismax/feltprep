@@ -47,6 +47,14 @@ impl ApiError {
         )
     }
 
+    pub fn subscription_required() -> ApiError {
+        ApiError::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "subscription_required",
+            "an active subscription is required to solve custom spots and save private solutions on this server, or self-host FeltPrep free under MIT",
+        )
+    }
+
     pub fn unavailable(code: &'static str, message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
     }

@@ -7,7 +7,30 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use rand::Rng;
 use serde::Serialize;
+use url::Url;
+
+/// Google OAuth 2.0 / OIDC configuration (`P1.4`).
+#[derive(Clone, Debug)]
+pub struct GoogleOAuthConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub auth_url: String,
+    pub token_url: String,
+    pub jwks_url: String,
+    pub issuers: Vec<String>,
+}
+
+/// Optional SMTP delivery settings for email OTP / magic-link sign-in (`Q-7`).
+#[derive(Clone, Debug)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub pass: Option<String>,
+    pub from: String,
+}
 
 /// The two deployment modes (D-14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -76,8 +99,24 @@ pub struct Config {
     pub trust_proxy: bool,
     /// General API requests per minute per client.
     pub rate_limit_per_min: u32,
-    /// Preflight / solve / resume requests per minute per client.
+    /// Preflight / solve / resume / import requests per minute per client.
     pub compute_rate_limit_per_min: u32,
+    /// Auth initiation / verification requests per minute per client (`P1.4`).
+    pub auth_rate_limit_per_min: u32,
+    /// Public base URL (used for OAuth callback redirects, magic links, and cookie `Secure` flag).
+    pub public_url: String,
+    /// Whether auth cookies carry the `Secure` attribute (true outside loopback or under `https://`).
+    pub cookie_secure: bool,
+    /// Secret key used to sign short-lived OAuth state/nonce cookies.
+    pub session_secret: Vec<u8>,
+    /// Session lifetime in seconds (default 30 days).
+    pub session_ttl_secs: u64,
+    /// Normalized lowercase emails automatically promoted to the `owner` role (`D-14`).
+    pub owner_emails: Vec<String>,
+    /// Optional Google OIDC client credentials (`Sign in with Google`).
+    pub google: Option<GoogleOAuthConfig>,
+    /// Optional SMTP server for transactional sign-in emails (`Q-7`); omitted -> dev log transport.
+    pub smtp: Option<SmtpConfig>,
     /// Seconds a finished job stays in memory for status and SSE replay.
     pub job_retention_secs: u64,
     /// Seconds between SSE keepalive comments.
@@ -113,6 +152,60 @@ impl Config {
             .or_else(|| option_env!("FELTPREP_REVISION").map(str::to_string))
             .unwrap_or_else(|| "dev".to_string());
         let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let public_url =
+            var("FELTPREP_PUBLIC_URL").unwrap_or_else(|| format!("http://{bind}")).trim_end_matches('/').to_string();
+        let parsed_public = Url::parse(&public_url).map_err(|e| format!("FELTPREP_PUBLIC_URL: {e}"))?;
+        let default_secure = parsed_public.scheme() == "https"
+            || !matches!(parsed_public.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
+        let cookie_secure = parse_bool(&var, "FELTPREP_COOKIE_SECURE", default_secure)?;
+        let session_secret = match var("FELTPREP_SESSION_SECRET") {
+            Some(s) => s.into_bytes(),
+            None => {
+                let mut key = vec![0u8; 32];
+                rand::rng().fill_bytes(&mut key);
+                key
+            }
+        };
+        let session_ttl_days = parse_num::<u64>(&var, "FELTPREP_SESSION_TTL_DAYS", 30)?;
+        let owner_emails = var("FELTPREP_OWNER_EMAILS")
+            .map(|v| v.split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect::<Vec<_>>())
+            .unwrap_or_default();
+
+        let google = match (var("FELTPREP_GOOGLE_CLIENT_ID"), var("FELTPREP_GOOGLE_CLIENT_SECRET")) {
+            (Some(client_id), Some(client_secret)) => {
+                let issuers = var("FELTPREP_GOOGLE_ISSUERS")
+                    .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+                    .unwrap_or_else(|| vec!["https://accounts.google.com".into(), "accounts.google.com".into()]);
+                Some(GoogleOAuthConfig {
+                    client_id,
+                    client_secret,
+                    auth_url: var("FELTPREP_GOOGLE_AUTH_URL")
+                        .unwrap_or_else(|| "https://accounts.google.com/o/oauth2/v2/auth".into()),
+                    token_url: var("FELTPREP_GOOGLE_TOKEN_URL")
+                        .unwrap_or_else(|| "https://oauth2.googleapis.com/token".into()),
+                    jwks_url: var("FELTPREP_GOOGLE_JWKS_URL")
+                        .unwrap_or_else(|| "https://www.googleapis.com/oauth2/v3/certs".into()),
+                    issuers,
+                })
+            }
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "FELTPREP_GOOGLE_CLIENT_ID and FELTPREP_GOOGLE_CLIENT_SECRET must both be set together".into()
+                );
+            }
+        };
+
+        let smtp = match var("FELTPREP_SMTP_HOST") {
+            Some(host) => Some(SmtpConfig {
+                host,
+                port: parse_num(&var, "FELTPREP_SMTP_PORT", 587)?,
+                user: var("FELTPREP_SMTP_USER"),
+                pass: var("FELTPREP_SMTP_PASS"),
+                from: var("FELTPREP_SMTP_FROM").unwrap_or_else(|| "FeltPrep <noreply@feltprep.com>".into()),
+            }),
+            None => None,
+        };
 
         let cfg = Config {
             mode,
@@ -144,6 +237,14 @@ impl Config {
             trust_proxy: parse_bool(&var, "FELTPREP_TRUST_PROXY", false)?,
             rate_limit_per_min: parse_num(&var, "FELTPREP_RATE_LIMIT_PER_MIN", 600)?,
             compute_rate_limit_per_min: parse_num(&var, "FELTPREP_COMPUTE_RATE_LIMIT_PER_MIN", 30)?,
+            auth_rate_limit_per_min: parse_num(&var, "FELTPREP_AUTH_RATE_LIMIT_PER_MIN", 10)?,
+            public_url,
+            cookie_secure,
+            session_secret,
+            session_ttl_secs: session_ttl_days.saturating_mul(86_400),
+            owner_emails,
+            google,
+            smtp,
             job_retention_secs: parse_num(&var, "FELTPREP_JOB_RETENTION_SECS", 3600)?,
             sse_keepalive_secs: parse_num(&var, "FELTPREP_SSE_KEEPALIVE_SECS", 15)?,
         };
@@ -177,13 +278,35 @@ impl Config {
         if self.user_storage_bytes == 0 {
             return Err("FELTPREP_USER_STORAGE_MB must be at least 1".into());
         }
-        if self.rate_limit_per_min == 0 || self.compute_rate_limit_per_min == 0 {
+        if self.rate_limit_per_min == 0 || self.compute_rate_limit_per_min == 0 || self.auth_rate_limit_per_min == 0 {
             return Err("rate limits must be at least 1 per minute".into());
+        }
+        if self.session_ttl_secs == 0 {
+            return Err("FELTPREP_SESSION_TTL_DAYS must be at least 1".into());
+        }
+        if self.session_secret.len() < 16 {
+            return Err("FELTPREP_SESSION_SECRET must be at least 16 bytes".into());
         }
         if self.sse_keepalive_secs == 0 {
             return Err("FELTPREP_SSE_KEEPALIVE_SECS must be at least 1".into());
         }
         Ok(())
+    }
+
+    pub fn is_owner_email(&self, normalized_email: &str) -> bool {
+        self.owner_emails.iter().any(|e| e == normalized_email)
+    }
+
+    pub fn enabled_auth_providers(&self) -> Vec<&'static str> {
+        if self.mode != Mode::Hosted {
+            return Vec::new();
+        }
+        let mut providers = Vec::new();
+        if self.google.is_some() {
+            providers.push("google");
+        }
+        providers.push("email");
+        providers
     }
 
     pub fn memory_budget_mb(&self) -> u64 {
@@ -291,5 +414,18 @@ mod tests {
         assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_THREADS", "0")]).unwrap_err().contains("THREADS"));
         assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_CANDIDATE", "maybe")]).unwrap_err().contains("boolean"));
         assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_MAX_QUEUE_LEN", "-1")]).is_err());
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_GOOGLE_CLIENT_ID", "only-id")]).is_err());
+        assert!(cfg(&[("DATABASE_URL", "x"), ("FELTPREP_SESSION_SECRET", "too-short")]).is_err());
+        let prod = cfg(&[
+            ("DATABASE_URL", "x"),
+            ("FELTPREP_MODE", "hosted"),
+            ("FELTPREP_PUBLIC_URL", "https://feltprep.com/"),
+            ("FELTPREP_OWNER_EMAILS", "Owner@FeltPrep.com, admin@feltprep.com"),
+        ])
+        .unwrap();
+        assert!(prod.cookie_secure, "https public URL enables Secure cookies");
+        assert_eq!(prod.public_url, "https://feltprep.com");
+        assert!(prod.is_owner_email("owner@feltprep.com"));
+        assert_eq!(prod.enabled_auth_providers(), vec!["email"]);
     }
 }

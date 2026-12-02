@@ -1,13 +1,15 @@
 //! Shared application state handed to every handler.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use jsonwebtoken::jwk::JwkSet;
 use sqlx::PgPool;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, Mutex, Semaphore};
 
 use crate::cache::SolutionCache;
 use crate::config::Config;
+use crate::email::EmailService;
 use crate::jobs::JobManager;
 use crate::security::RateLimiter;
 
@@ -17,27 +19,53 @@ const PREFLIGHT_PERMITS: usize = 2;
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
+struct CachedJwks {
+    fetched_at: Instant,
+    set: JwkSet,
+}
+
 struct Inner {
     config: Config,
     db: PgPool,
     jobs: JobManager,
     cache: SolutionCache,
     limiter: RateLimiter,
+    email: EmailService,
+    http: reqwest::Client,
+    jwks: Mutex<Option<CachedJwks>>,
     started: Instant,
     shutdown: watch::Receiver<bool>,
     preflight: Semaphore,
 }
 
 impl AppState {
-    pub fn new(config: Config, db: PgPool, jobs: JobManager, shutdown: watch::Receiver<bool>) -> AppState {
-        let limiter = RateLimiter::new(config.rate_limit_per_min, config.compute_rate_limit_per_min);
+    pub fn new(
+        config: Config,
+        db: PgPool,
+        jobs: JobManager,
+        email: EmailService,
+        shutdown: watch::Receiver<bool>,
+    ) -> AppState {
+        let limiter = RateLimiter::new(
+            config.rate_limit_per_min,
+            config.compute_rate_limit_per_min,
+            config.auth_rate_limit_per_min,
+        );
         let cache = SolutionCache::new(config.data_dir.clone(), config.cache_mem_bytes);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("build outbound HTTP client");
         AppState(Arc::new(Inner {
             config,
             db,
             jobs,
             cache,
             limiter,
+            email,
+            http,
+            jwks: Mutex::new(None),
             started: Instant::now(),
             shutdown,
             preflight: Semaphore::new(PREFLIGHT_PERMITS),
@@ -59,6 +87,32 @@ impl AppState {
     pub fn limiter(&self) -> &RateLimiter {
         &self.0.limiter
     }
+    pub fn email(&self) -> &EmailService {
+        &self.0.email
+    }
+    pub fn http(&self) -> &reqwest::Client {
+        &self.0.http
+    }
+
+    /// Returns cached Google JWKS keys (TTL 1 hour), or refreshes when `force_refresh` is true.
+    pub async fn google_jwks(&self, jwks_url: &str, force_refresh: bool) -> Result<JwkSet, String> {
+        let mut guard = self.0.jwks.lock().await;
+        if !force_refresh {
+            if let Some(cached) = guard.as_ref() {
+                if cached.fetched_at.elapsed() < Duration::from_secs(3600) {
+                    return Ok(cached.set.clone());
+                }
+            }
+        }
+        let resp = self.0.http.get(jwks_url).send().await.map_err(|e| format!("failed to fetch OIDC JWKS: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("OIDC JWKS endpoint returned HTTP {}", resp.status()));
+        }
+        let set: JwkSet = resp.json().await.map_err(|e| format!("invalid OIDC JWKS payload: {e}"))?;
+        *guard = Some(CachedJwks { fetched_at: Instant::now(), set: set.clone() });
+        Ok(set)
+    }
+
     pub fn uptime_secs(&self) -> u64 {
         self.0.started.elapsed().as_secs()
     }

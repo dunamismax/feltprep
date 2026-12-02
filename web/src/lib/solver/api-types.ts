@@ -542,3 +542,48 @@ export interface RunoutMatrix {
 	mean_ev: number | null;
 	cards: RunoutCardCell[];
 }
+
+export type UserRole = 'member' | 'owner';
+export type SubscriptionStatus = 'none' | 'trialing' | 'active' | 'past_due' | 'canceled';
+
+export interface UserView {
+	id: string;
+	email: string;
+	display_name: string;
+	role: UserRole;
+	created_at: string;
+}
+
+export interface SubscriptionView {
+	status: SubscriptionStatus;
+	current_period_end: string | null;
+}
+
+export interface StorageUsage {
+	solution_bytes: number;
+	checkpoint_bytes: number;
+	total_bytes: number;
+	quota_bytes: number;
+}
+
+export interface AuthMeResponse {
+	mode: ServerMode;
+	authenticated: boolean;
+	can_solve: boolean;
+	user: UserView | null;
+	subscription: SubscriptionView | null;
+	storage: StorageUsage | null;
+}
+
+export interface EmailStartRequest {
+	email: string;
+	next?: string;
+}
+
+export interface EmailStartResponse {
+	sent: boolean;
+	expires_in_secs: number;
+	message: string;
+}
+
+export type EmailVerifyRequest = { email: string; code: string } | { token: string };

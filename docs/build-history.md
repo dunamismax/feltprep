@@ -14,6 +14,28 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Step P1.3 and older handoff moved from BUILD.md on 2026-12-02
+
+- [x] **P1.3 · Solution library persistence, warm LRU cache, inspection API, and curated example** · Depends on: P1.2
+  - [x] Persist solved spots atomically as `.fpsol` files under `FELTPREP_DATA_DIR/solutions/<id>.fpsol` with PostgreSQL `solutions` metadata (`id`, `user_id`, `slug`, `title`, `notes`, `tags`, `street`, `board`, `pot`, `effective_stack`, `payoff_unit`, `iterations`, `exploitability_pct`, `storage_mode`, `file_bytes`, `is_featured`, `created_at`). Scope private solutions strictly to their owning `user_id` (while `is_featured = true` bundled examples are readable by everyone), and enforce per-user storage quotas (`Q-6`).
+  - [x] Implement a memory-bounded LRU cache of loaded `SolutionView`s so navigating nodes, combos, EVs, equity, EQR, blockers, and runouts hits RAM in **< 10 ms** and automatically evicts cold solutions under memory pressure.
+  - [x] Expose full inspection & interoperability endpoints (documented in `docs/api.md` with typed OpenAPI/TS schema parity):
+    - `GET /api/v1/solutions` (paginated, scoped to current user + featured examples; filterable by street, board, tag), `GET /api/v1/solutions/featured`, `GET /api/v1/solutions/:id`, `PATCH /api/v1/solutions/:id`, `DELETE /api/v1/solutions/:id`
+    - `GET /api/v1/solutions/:id/nodes/:node` (node info, actions with `% pot`, chance cards, live combos + reach, action-major strategy, 13×13 aggregated cell matrix)
+    - `GET /api/v1/solutions/:id/nodes/:node/analysis` (per-combo action EVs weighted strictly by `combo_ev_weights`, EV regret, showdown equity, EQR, hand-category summary, blocker impact scores)
+    - `GET /api/v1/solutions/:id/nodes/:node/runouts` (52-card runout EV & strategy shift matrix for full range or a selected combo)
+    - `GET /api/v1/solutions/:id/export?format=fpsol|json` and `POST /api/v1/solutions/import` (validates structure guard and size limits on upload; full compatibility with `solver` CLI JSON v1/v2/v3)
+  - [x] Register every finished job's `.fpsol` (written by `P1.2` under `FELTPREP_DATA_DIR/solutions/<solution_id>.fpsol`) as a `solutions` row, and bound disk use from `.fpckpt` warm-start checkpoints (counted in per-user storage, pruned by TTL or LRU; Solve Deeper then answers `409 checkpoint_unavailable`).
+  - [x] Generate and bundle a curated pre-solved Turn example spot (`solutions/examples/turn-srp-qjh2h8c.fpsol`, solved to ≤0.15% pot) that `feltprep-api` seeds idempotently on boot so `GET /api/v1/solutions/featured` works out of the box with zero authentication.
+  Evidence (2026-12-02): Added `0002_solutions.sql`, `engine::query` snapshot/analysis/grid helpers (`combo_ev_weights` weighted, zero-mass `null`), LRU `SolutionCache`, `SolutionStore` (quotas, TTL/LRU checkpoint pruning, idempotent seeding of `solutions/examples/turn-srp-qjh2h8c.fpsol` at `0.0974%` pot), all `/api/v1/solutions*` routes, `docs/api.md`, and `web/src/lib/solver/api-types.ts`. Verified by 170 engine + 27 server + 7 CLI tests, web check/lint/test/build/E2E (6/6), and live `feltprep-api` binary smoke test (`cold=9.60 ms`, warm `node=1.06 ms`, `analysis=9.12 ms`, `runouts=2.31 ms`, `fixture-river.json` CLI round-trip).
+  CI: green on `59fef7d` ([run 46877684370](https://github.com/dunamismax/feltprep/actions/runs/46877684370): Rust with PostgreSQL 18, Web, E2E Chromium/Firefox/WebKit).
+
+**2026-12-01 · Recorded `D-13` (MIT license) and `D-14` (hosted login + paid subscription, zero public visitor solves).**
+- **Decided (owner):** Keep the MIT License (`D-13`, closing `Q-1`) so anyone can freely clone and self-host FeltPrep (`FELTPREP_MODE=selfhost`); on hosted `feltprep.com` (`FELTPREP_MODE=hosted`), forbid all public visitor solves and gate solving + private libraries behind passwordless login (Google OAuth + email one-time code / magic link) and a paid Stripe subscription (`D-14`, closing `Q-2`).
+- **Updated plan:** Added `P1.4` (accounts, Google OAuth, email login, hosted subscription entitlement middleware) and `P2.6` (Stripe Checkout, Customer Portal, verified webhooks — Owner gate for live pricing/keys), scoped `solutions`/`solve_jobs` by `user_id`, and updated `AGENTS.md`, `README.md`, and `docs/roadmap.md`.
+- **Open questions added:** `Q-6` (subscription pricing/storage quota, Owner gate at `P2.6`), `Q-7` (SMTP/email provider for OTP/magic links), and `Q-8` (optional Passkeys/GitHub beside Google + email).
+- **Next:** `P0.2` (baseline river/turn/flop benchmarks and macOS peak-RSS telemetry in `docs/benchmarks.md`).
+
 ### Steps P1.1 and P1.2 moved from BUILD.md on 2026-12-01
 
 - [x] **P1.1 · Axum server skeleton, PostgreSQL 18 schema, and health/config endpoints** · Depends on: P0.3, P0.4

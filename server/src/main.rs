@@ -158,6 +158,7 @@ async fn serve(config: Config) -> Result<(), String> {
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let email = feltprep_server::email::EmailService::from_config(config.smtp.as_ref())?;
     let bind = config.bind;
     tracing::info!(
         %bind,
@@ -167,7 +168,7 @@ async fn serve(config: Config) -> Result<(), String> {
         memory_budget_mb = config.memory_budget_mb(),
         "feltprep-api starting"
     );
-    let state = AppState::new(config, pool.clone(), jobs.clone(), shutdown_rx);
+    let state = AppState::new(config, pool.clone(), jobs.clone(), email, shutdown_rx);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("cannot bind {bind}: {e}"))?;
 

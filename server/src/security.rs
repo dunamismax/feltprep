@@ -64,8 +64,10 @@ fn check_origin(headers: &HeaderMap, allowed: &[String]) -> Result<(), ApiError>
 pub enum Class {
     /// Every `/api/*` request.
     Api,
-    /// Preflight, solve and resume submissions.
+    /// Preflight, solve, resume, and import submissions.
     Compute,
+    /// Authentication initiation and code verification endpoints.
+    Auth,
 }
 
 #[derive(Debug)]
@@ -80,6 +82,7 @@ pub struct RateLimiter {
     salt: [u8; 16],
     api_per_min: u32,
     compute_per_min: u32,
+    auth_per_min: u32,
     buckets: Mutex<HashMap<(Class, [u8; 32]), Bucket>>,
 }
 
@@ -87,11 +90,12 @@ pub struct RateLimiter {
 const SWEEP_THRESHOLD: usize = 10_000;
 
 impl RateLimiter {
-    pub fn new(api_per_min: u32, compute_per_min: u32) -> RateLimiter {
+    pub fn new(api_per_min: u32, compute_per_min: u32, auth_per_min: u32) -> RateLimiter {
         RateLimiter {
             salt: *uuid::Uuid::new_v4().as_bytes(),
             api_per_min,
             compute_per_min,
+            auth_per_min,
             buckets: Mutex::new(HashMap::new()),
         }
     }
@@ -116,6 +120,7 @@ impl RateLimiter {
         let per_min = match class {
             Class::Api => self.api_per_min,
             Class::Compute => self.compute_per_min,
+            Class::Auth => self.auth_per_min,
         } as f64;
         let rate = per_min / 60.0;
         let now = Instant::now();
@@ -163,6 +168,9 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
             || path == "/api/v1/solves"
             || path == "/api/v1/solutions/import"
             || (path.starts_with("/api/v1/solutions/") && path.ends_with("/resume")));
+    let auth_hit = (req.method() == Method::POST
+        && (path == "/api/v1/auth/email/start" || path == "/api/v1/auth/email/verify"))
+        || (req.method() == Method::GET && path == "/api/v1/auth/google/start");
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let Some(ip) = client_ip(req.headers(), peer, state.config().trust_proxy) else {
         return next.run(req).await;
@@ -172,6 +180,9 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
     let mut verdict = limiter.check(Class::Api, key);
     if verdict.is_ok() && compute {
         verdict = limiter.check(Class::Compute, key);
+    }
+    if verdict.is_ok() && auth_hit {
+        verdict = limiter.check(Class::Auth, key);
     }
     match verdict {
         Ok(()) => next.run(req).await,
@@ -228,26 +239,27 @@ mod tests {
 
     #[test]
     fn limiter_refills_and_reports_retry_after() {
-        let l = RateLimiter::new(2, 1);
+        let l = RateLimiter::new(2, 1, 1);
         let k = l.client_key("203.0.113.9".parse().unwrap());
         assert!(l.check(Class::Api, k).is_ok());
         assert!(l.check(Class::Api, k).is_ok());
         let retry = l.check(Class::Api, k).unwrap_err();
         assert!((1..=30).contains(&retry), "retry {retry}");
         assert!(l.check(Class::Compute, k).is_ok(), "classes have separate buckets");
+        assert!(l.check(Class::Auth, k).is_ok(), "auth class has its own bucket");
         let other = l.client_key("203.0.113.10".parse().unwrap());
         assert!(l.check(Class::Api, other).is_ok(), "clients have separate buckets");
     }
 
     #[test]
     fn ipv6_clients_share_a_slash_64_bucket_and_keys_hide_the_address() {
-        let l = RateLimiter::new(1, 1);
+        let l = RateLimiter::new(1, 1, 1);
         let a = l.client_key("2001:db8:1:2::1".parse().unwrap());
         let b = l.client_key("2001:db8:1:2:ffff::9".parse().unwrap());
         let c = l.client_key("2001:db8:1:3::1".parse().unwrap());
         assert_eq!(a, b);
         assert_ne!(a, c);
-        assert_ne!(RateLimiter::new(1, 1).client_key("2001:db8:1:2::1".parse().unwrap()), a, "salted per process");
+        assert_ne!(RateLimiter::new(1, 1, 1).client_key("2001:db8:1:2::1".parse().unwrap()), a, "salted per process");
     }
 
     #[test]

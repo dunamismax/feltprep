@@ -85,7 +85,8 @@ async fn spawn_app(mode: Mode, tweak: impl FnOnce(&mut Config)) -> Option<TestAp
     .unwrap();
     jobs.prepare_dirs().unwrap();
     let (tx, rx) = tokio::sync::watch::channel(false);
-    let state = AppState::new(config, pool.clone(), jobs, rx);
+    let email = feltprep_server::email::EmailService::capture();
+    let state = AppState::new(config, pool.clone(), jobs, email, rx);
     Some(TestApp { router: router(state.clone()), state, pool, admin, schema, data, _shutdown: tx })
 }
 
@@ -676,6 +677,13 @@ async fn featured_example_seeds_idempotently_and_is_inspectable_without_auth_in_
     let private_id = Uuid::new_v4();
     let other_user = Uuid::new_v4();
     sqlx::query(
+        "INSERT INTO users (id, email, display_name, role) VALUES ($1, 'other@example.com', 'Other', 'member')",
+    )
+    .bind(other_user)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO solutions (id, user_id, title, street, board, pot, effective_stack, payoff_unit, \
          iterations, exploitability_pct, storage_mode, file_bytes, is_featured) \
          VALUES ($1, $2, 'Secret Spot', 'river', 'As Kd 2c 7h 3s', 10.0, 20.0, 'chips', 50, 0.2, 'f32', 1024, false)",
@@ -1010,5 +1018,528 @@ async fn checkpoint_pruning_storage_quotas_and_lru_cache_eviction_are_enforced()
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     }
     assert!(hit_quota, "expected storage_quota_exceeded once 3 KiB cap was reached");
+    app.cleanup().await;
+}
+
+fn cookie_pair_from_set_cookie(headers: &HeaderMap, name: &str) -> Option<(String, String)> {
+    for val in headers.get_all(header::SET_COOKIE) {
+        let Ok(s) = val.to_str() else { continue };
+        let first = s.split(';').next()?.trim();
+        let (k, v) = first.split_once('=')?;
+        if k == name {
+            return Some((v.to_string(), s.to_string()));
+        }
+    }
+    None
+}
+
+impl TestApp {
+    async fn get_cookie(&self, path: &str, cookie: &str) -> Reply {
+        self.send(Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap()).await
+    }
+
+    async fn post_cookie(&self, path: &str, cookie: &str, body: Value) -> Reply {
+        self.send(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:4326")
+                .header(header::COOKIE, cookie)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn patch_cookie(&self, path: &str, cookie: &str, body: Value) -> Reply {
+        self.send(
+            Request::patch(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:4326")
+                .header(header::COOKIE, cookie)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn delete_cookie(&self, path: &str, cookie: &str) -> Reply {
+        self.send(
+            Request::delete(path)
+                .header(header::HOST, "127.0.0.1:4326")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn post_bytes_cookie(&self, path: &str, cookie: &str, content_type: &str, bytes: Vec<u8>) -> Reply {
+        self.send(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::HOST, "127.0.0.1:4326")
+                .header(header::COOKIE, cookie)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn sse_cookie(&self, path: &str, cookie: &str) -> Vec<(String, Value)> {
+        let resp = self
+            .router
+            .clone()
+            .oneshot(Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut body = resp.into_body();
+        let mut buf = String::new();
+        let mut out = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let frame = tokio::time::timeout_at(deadline, body.frame()).await.expect("SSE timed out");
+            let Some(frame) = frame else { break };
+            let frame = frame.unwrap();
+            let Some(data) = frame.data_ref() else { continue };
+            buf.push_str(std::str::from_utf8(data).unwrap());
+            while let Some(end) = buf.find("\n\n") {
+                let chunk: String = buf.drain(..end + 2).collect();
+                let mut name = String::new();
+                let mut payload = String::new();
+                for line in chunk.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        name = v.trim().to_string();
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        payload.push_str(v.trim());
+                    }
+                }
+                if name.is_empty() {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(&payload).unwrap();
+                let terminal = matches!(name.as_str(), "completed" | "cancelled" | "failed");
+                out.push((name, value));
+                if terminal {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hosted_email_otp_magic_link_entitlement_and_cross_user_isolation() {
+    let Some(app) = spawn_app(Mode::Hosted, |c| {
+        c.public_url = "https://feltprep.com".into();
+        c.cookie_secure = true;
+        c.owner_emails = vec!["owner@feltprep.com".into()];
+    })
+    .await
+    else {
+        return;
+    };
+
+    // Config advertises email provider in hosted mode.
+    let cfg = app.get("/api/v1/config").await;
+    assert_eq!(cfg.body["auth"]["required_for_solve"], true);
+    assert_eq!(cfg.body["auth"]["providers"], json!(["email"]));
+
+    // Signed-out /auth/me reports unauthenticated & cannot solve.
+    let anon_me = app.get("/api/v1/auth/me").await;
+    assert_eq!(anon_me.status, StatusCode::OK);
+    assert_eq!(anon_me.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(anon_me.body["authenticated"], false);
+    assert_eq!(anon_me.body["can_solve"], false);
+
+    // 1. Email OTP flow for a free (unsubscribed) user.
+    let start = app.post("/api/v1/auth/email/start", json!({ "email": "Free@Example.com" })).await;
+    assert_eq!(start.status, StatusCode::ACCEPTED, "{}", start.body);
+    assert_eq!(start.body["sent"], true);
+    let sent = app.state.email().captured();
+    assert_eq!(sent.len(), 1);
+    let otp = sent[0].otp_code.clone();
+    assert_eq!(otp.len(), 6);
+
+    // Stored hashes must not contain the plaintext code.
+    let stored_hashes: (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT otp_hash, magic_hash FROM email_login_tokens WHERE email = 'free@example.com'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_hashes.0.len(), 32);
+    assert_eq!(stored_hashes.1.len(), 32);
+    assert_ne!(stored_hashes.0.as_slice(), otp.as_bytes());
+
+    // Wrong OTP fails 401.
+    let wrong = app.post("/api/v1/auth/email/verify", json!({ "email": "free@example.com", "code": "000000" })).await;
+    if otp != "000000" {
+        assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(wrong.body["error"]["code"], "invalid_code");
+    }
+
+    // Correct OTP verifies, creates user, sets Secure HttpOnly SameSite=Lax fp_session cookie.
+    let verify = app.post("/api/v1/auth/email/verify", json!({ "email": "free@example.com", "code": otp })).await;
+    assert_eq!(verify.status, StatusCode::OK, "{}", verify.body);
+    assert_eq!(verify.body["authenticated"], true);
+    assert_eq!(verify.body["can_solve"], false);
+    assert_eq!(verify.body["user"]["email"], "free@example.com");
+    assert_eq!(verify.body["user"]["role"], "member");
+    assert_eq!(verify.body["subscription"]["status"], "none");
+    let (free_tok, full_cookie) = cookie_pair_from_set_cookie(&verify.headers, "fp_session").expect("fp_session set");
+    assert!(full_cookie.contains("HttpOnly"));
+    assert!(full_cookie.contains("SameSite=Lax"));
+    assert!(full_cookie.contains("Secure"));
+    let free_cookie = format!("fp_session={free_tok}");
+
+    // Replaying the consumed OTP fails 401.
+    let replay = app.post("/api/v1/auth/email/verify", json!({ "email": "free@example.com", "code": otp })).await;
+    assert_eq!(replay.status, StatusCode::UNAUTHORIZED);
+
+    // Raw session token must not be stored in PostgreSQL.
+    let sess_hash: (Vec<u8>,) = sqlx::query_as("SELECT token_hash FROM sessions").fetch_one(&app.pool).await.unwrap();
+    assert_eq!(sess_hash.0.len(), 32);
+    assert_ne!(sess_hash.0.as_slice(), free_tok.as_bytes());
+
+    // 2. Signed-in free user receives 402 subscription_required on every compute & private-write endpoint.
+    let fake_id = Uuid::new_v4();
+    for (label, r) in [
+        ("preflight", app.post_cookie("/api/v1/preflight", &free_cookie, json!({ "config": river_cfg(10) })).await),
+        ("solves", app.post_cookie("/api/v1/solves", &free_cookie, json!({ "config": river_cfg(10) })).await),
+        ("list solves", app.get_cookie("/api/v1/solves", &free_cookie).await),
+        ("resume", app.post_cookie(&format!("/api/v1/solutions/{fake_id}/resume"), &free_cookie, json!({})).await),
+        (
+            "import",
+            app.post_bytes_cookie("/api/v1/solutions/import", &free_cookie, "application/json", b"{}".to_vec()).await,
+        ),
+        (
+            "patch",
+            app.patch_cookie(&format!("/api/v1/solutions/{fake_id}"), &free_cookie, json!({ "title": "x" })).await,
+        ),
+        ("delete", app.delete_cookie(&format!("/api/v1/solutions/{fake_id}"), &free_cookie).await),
+    ] {
+        assert_eq!(r.status, StatusCode::PAYMENT_REQUIRED, "{label}: {}", r.body);
+        assert_eq!(r.body["error"]["code"], "subscription_required", "{label}: {}", r.body);
+    }
+
+    // 3. Activate subscription -> full solve + private library access works!
+    let free_uid = verify.body["user"]["id"].as_str().unwrap();
+    sqlx::query("UPDATE subscriptions SET status = 'active' WHERE user_id = $1::uuid")
+        .bind(free_uid)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let me_sub = app.get_cookie("/api/v1/auth/me", &free_cookie).await;
+    assert_eq!(me_sub.body["can_solve"], true);
+    assert_eq!(me_sub.body["subscription"]["status"], "active");
+
+    let pre = app.post_cookie("/api/v1/preflight", &free_cookie, json!({ "config": river_cfg(20) })).await;
+    assert_eq!(pre.status, StatusCode::OK, "{}", pre.body);
+    let sub_solve =
+        app.post_cookie("/api/v1/solves", &free_cookie, json!({ "config": river_cfg(20), "report_every": 10 })).await;
+    assert_eq!(sub_solve.status, StatusCode::ACCEPTED, "{}", sub_solve.body);
+    let free_job_id = sub_solve.body["id"].as_str().unwrap().to_string();
+    let events = app.sse_cookie(&format!("/api/v1/solves/{free_job_id}/events"), &free_cookie).await;
+    let free_sol_id = events.last().unwrap().1["result"]["solution_id"].as_str().unwrap().to_string();
+
+    // 4. Owner signs in via magic-link token and solves with subscription status == "none".
+    let owner_start = app.post("/api/v1/auth/email/start", json!({ "email": "OWNER@feltprep.com" })).await;
+    assert_eq!(owner_start.status, StatusCode::ACCEPTED);
+    let owner_mail = app.state.email().captured().pop().unwrap();
+    let parsed_link = url::Url::parse(&owner_mail.magic_link).unwrap();
+    let magic_tok = parsed_link.query_pairs().find(|(k, _)| k == "token").unwrap().1.into_owned();
+    let owner_verify = app.post("/api/v1/auth/email/verify", json!({ "token": magic_tok })).await;
+    assert_eq!(owner_verify.status, StatusCode::OK, "{}", owner_verify.body);
+    assert_eq!(owner_verify.body["user"]["role"], "owner");
+    assert_eq!(owner_verify.body["subscription"]["status"], "none");
+    assert_eq!(owner_verify.body["can_solve"], true);
+    let (owner_tok, _) = cookie_pair_from_set_cookie(&owner_verify.headers, "fp_session").unwrap();
+    let owner_cookie = format!("fp_session={owner_tok}");
+
+    // Magic link is single-use.
+    assert_eq!(
+        app.post("/api/v1/auth/email/verify", json!({ "token": magic_tok })).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Owner can solve immediately.
+    let owner_pre = app.post_cookie("/api/v1/preflight", &owner_cookie, json!({ "config": river_cfg(10) })).await;
+    assert_eq!(owner_pre.status, StatusCode::OK);
+
+    // 5. Cross-user isolation: owner CANNOT see or mutate free user's private solutions or jobs (all 404).
+    for path in [
+        format!("/api/v1/solutions/{free_sol_id}"),
+        format!("/api/v1/solutions/{free_sol_id}/nodes/0"),
+        format!("/api/v1/solutions/{free_sol_id}/nodes/0/analysis"),
+        format!("/api/v1/solutions/{free_sol_id}/export"),
+        format!("/api/v1/solves/{free_job_id}"),
+        format!("/api/v1/solves/{free_job_id}/events"),
+    ] {
+        let r = app.get_cookie(&path, &owner_cookie).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "cross-user GET {path} must return 404, got {}", r.status);
+    }
+    assert_eq!(
+        app.patch_cookie(&format!("/api/v1/solutions/{free_sol_id}"), &owner_cookie, json!({ "title": "steal" }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.delete_cookie(&format!("/api/v1/solutions/{free_sol_id}"), &owner_cookie).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.post_cookie(&format!("/api/v1/solutions/{free_sol_id}/resume"), &owner_cookie, json!({})).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let owner_list = app.get_cookie("/api/v1/solutions", &owner_cookie).await;
+    assert_eq!(owner_list.body["total"], 0, "owner must not see other users' private solutions");
+
+    // 6. OTP brute-force lockout after 5 wrong attempts.
+    app.post("/api/v1/auth/email/start", json!({ "email": "lockout@example.com" })).await;
+    let lockout_otp = app.state.email().captured().pop().unwrap().otp_code;
+    let bad_otp = if lockout_otp == "111111" { "222222" } else { "111111" };
+    for _ in 0..5 {
+        let r = app.post("/api/v1/auth/email/verify", json!({ "email": "lockout@example.com", "code": bad_otp })).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let locked =
+        app.post("/api/v1/auth/email/verify", json!({ "email": "lockout@example.com", "code": lockout_otp })).await;
+    assert_eq!(locked.status, StatusCode::UNAUTHORIZED, "token must be invalidated after 5 failed OTP attempts");
+
+    // 7. Per-email throttle caps tokens at 5 per 15 min without revealing throttling in HTTP status.
+    for _ in 0..7 {
+        let r = app.post("/api/v1/auth/email/start", json!({ "email": "spam@example.com" })).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED);
+    }
+    let count: (i64,) = sqlx::query_as("SELECT count(*) FROM email_login_tokens WHERE email = 'spam@example.com'")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(count.0, 5);
+
+    // 8. Logout revokes the session and rejects subsequent reuse.
+    let out = app.post_cookie("/api/v1/auth/logout", &free_cookie, json!({})).await;
+    assert_eq!(out.status, StatusCode::OK);
+    let (_, cleared) = cookie_pair_from_set_cookie(&out.headers, "fp_session").unwrap();
+    assert!(cleared.contains("Max-Age=0"));
+    let after_me = app.get_cookie("/api/v1/auth/me", &free_cookie).await;
+    assert_eq!(after_me.body["authenticated"], false);
+    assert_eq!(
+        app.post_cookie("/api/v1/preflight", &free_cookie, json!({ "config": river_cfg(10) })).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn google_oidc_pkce_jwks_verification_and_account_linking() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Mutex};
+
+    // Ephemeral test-only P-256 PKCS#8 DER keypair + matching public JWK (x, y) for local mock OIDC server.
+    const TEST_EC_PKCS8_B64: &str = concat!(
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgn2b958FsME+xNp+k",
+        "eiCHbX1DagV/G6LV1JqCO+vo3IyhRANCAASY6cd+tIsa+7OS91DWnAnt9YQETcF9",
+        "C7cTsPYI1yuPsQmTE7wuyWClgW3AOIhwAU1cP4rnK4rpd1doeCCmeyhH"
+    );
+    const TEST_JWK_X: &str = "mOnHfrSLGvuzkvdQ1pwJ7fWEBE3BfQu3E7D2CNcrj7E";
+    const TEST_JWK_Y: &str = "CZMTvC7JYKWBbcA4iHABTVw_iucriul3V2h4IKZ7KEc";
+
+    #[derive(Clone)]
+    struct MockOidc {
+        expected_challenge: Arc<Mutex<String>>,
+        next_claims: Arc<Mutex<Value>>,
+        encoding_key: Arc<jsonwebtoken::EncodingKey>,
+    }
+
+    let der = STANDARD.decode(TEST_EC_PKCS8_B64).unwrap();
+    let mock = MockOidc {
+        expected_challenge: Arc::new(Mutex::new(String::new())),
+        next_claims: Arc::new(Mutex::new(json!({}))),
+        encoding_key: Arc::new(jsonwebtoken::EncodingKey::from_ec_der(&der)),
+    };
+
+    let mock_router = {
+        let m1 = mock.clone();
+        let m2 = mock.clone();
+        Router::new()
+            .route(
+                "/jwks",
+                axum::routing::get(move || async move {
+                    axum::Json(json!({
+                        "keys": [{
+                            "kty": "EC",
+                            "crv": "P-256",
+                            "use": "sig",
+                            "alg": "ES256",
+                            "kid": "test-es256-1",
+                            "x": TEST_JWK_X,
+                            "y": TEST_JWK_Y,
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/token",
+                axum::routing::post(
+                    move |axum::Form(params): axum::Form<std::collections::HashMap<String, String>>| {
+                        let m = m1.clone();
+                        async move {
+                            assert_eq!(params.get("grant_type").map(String::as_str), Some("authorization_code"));
+                            assert_eq!(params.get("client_id").map(String::as_str), Some("test-google-client"));
+                            assert_eq!(params.get("client_secret").map(String::as_str), Some("test-google-secret"));
+                            let verifier = params.get("code_verifier").expect("PKCE code_verifier");
+                            let digest: [u8; 32] = Sha256::digest(verifier.as_bytes()).into();
+                            let got_challenge = URL_SAFE_NO_PAD.encode(digest);
+                            let want = m.expected_challenge.lock().unwrap().clone();
+                            assert_eq!(got_challenge, want, "PKCE S256 verifier must match code_challenge");
+
+                            let claims = m.next_claims.lock().unwrap().clone();
+                            let mut hdr = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+                            hdr.kid = Some("test-es256-1".to_string());
+                            let id_token = jsonwebtoken::encode(&hdr, &claims, &m.encoding_key).unwrap();
+                            axum::Json(
+                                json!({ "id_token": id_token, "access_token": "mock-at", "token_type": "Bearer" }),
+                            )
+                        }
+                    },
+                ),
+            )
+            .with_state(m2)
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let Some(app) = spawn_app(Mode::Hosted, |c| {
+        c.google = Some(feltprep_server::config::GoogleOAuthConfig {
+            client_id: "test-google-client".into(),
+            client_secret: "test-google-secret".into(),
+            auth_url: format!("http://{mock_addr}/auth"),
+            token_url: format!("http://{mock_addr}/token"),
+            jwks_url: format!("http://{mock_addr}/jwks"),
+            issuers: vec!["https://accounts.google.com".into()],
+        });
+    })
+    .await
+    else {
+        mock_task.abort();
+        return;
+    };
+
+    // Config advertises both google and email providers.
+    let cfg = app.get("/api/v1/config").await;
+    assert_eq!(cfg.body["auth"]["providers"], json!(["google", "email"]));
+
+    // Pre-create alice@example.com via email so we verify Google links to the existing user.
+    let existing =
+        feltprep_server::auth::upsert_user_by_email(&app.pool, app.state.config(), "alice@example.com", None)
+            .await
+            .unwrap();
+
+    // 1. Start OAuth flow: check 302 redirect params + signed fp_oauth cookie.
+    let start = app.get("/api/v1/auth/google/start?next=/library").await;
+    assert_eq!(start.status, StatusCode::FOUND, "{}", start.body);
+    let loc = url::Url::parse(start.headers[header::LOCATION].to_str().unwrap()).unwrap();
+    let qp: std::collections::HashMap<String, String> = loc.query_pairs().into_owned().collect();
+    assert_eq!(qp.get("code_challenge_method").map(String::as_str), Some("S256"));
+    let oauth_state = qp["state"].clone();
+    let nonce = qp["nonce"].clone();
+    *mock.expected_challenge.lock().unwrap() = qp["code_challenge"].clone();
+    let (oauth_cookie_val, _) = cookie_pair_from_set_cookie(&start.headers, "fp_oauth").expect("fp_oauth cookie");
+    let oauth_cookie = format!("fp_oauth={oauth_cookie_val}");
+
+    // 2. State mismatch -> 400 oauth_state_mismatch.
+    let bad_state = app.get_cookie("/api/v1/auth/google/callback?code=c1&state=wrong-state", &oauth_cookie).await;
+    assert_eq!(bad_state.status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_state.body["error"]["code"], "oauth_state_mismatch");
+
+    // 3. Wrong nonce in id_token -> 401 invalid_id_token.
+    *mock.next_claims.lock().unwrap() = json!({
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client",
+        "exp": chrono::Utc::now().timestamp() + 300,
+        "sub": "google-sub-123",
+        "email": "Alice@Example.com",
+        "email_verified": true,
+        "name": "Alice Poker",
+        "nonce": "wrong-nonce",
+    });
+    let bad_nonce =
+        app.get_cookie(&format!("/api/v1/auth/google/callback?code=c1&state={oauth_state}"), &oauth_cookie).await;
+    assert_eq!(bad_nonce.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(bad_nonce.body["error"]["code"], "invalid_id_token");
+
+    // 4. Unverified Google email -> 403 email_not_verified.
+    *mock.next_claims.lock().unwrap() = json!({
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client",
+        "exp": chrono::Utc::now().timestamp() + 300,
+        "sub": "google-sub-123",
+        "email": "Alice@Example.com",
+        "email_verified": false,
+        "name": "Alice Poker",
+        "nonce": nonce,
+    });
+    let unverified =
+        app.get_cookie(&format!("/api/v1/auth/google/callback?code=c1&state={oauth_state}"), &oauth_cookie).await;
+    assert_eq!(unverified.status, StatusCode::FORBIDDEN);
+    assert_eq!(unverified.body["error"]["code"], "email_not_verified");
+
+    // 5. Valid callback links to existing alice@example.com, sets fp_session, clears fp_oauth, redirects to /library.
+    *mock.next_claims.lock().unwrap() = json!({
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client",
+        "exp": chrono::Utc::now().timestamp() + 300,
+        "sub": "google-sub-123",
+        "email": "Alice@Example.com",
+        "email_verified": true,
+        "name": "Alice Poker",
+        "nonce": nonce,
+    });
+    let ok = app.get_cookie(&format!("/api/v1/auth/google/callback?code=c1&state={oauth_state}"), &oauth_cookie).await;
+    assert_eq!(ok.status, StatusCode::FOUND, "{}", ok.body);
+    assert_eq!(ok.headers[header::LOCATION], "/library");
+    let (sess_tok, _) = cookie_pair_from_set_cookie(&ok.headers, "fp_session").expect("fp_session issued");
+    let (_, cleared_oauth) = cookie_pair_from_set_cookie(&ok.headers, "fp_oauth").expect("fp_oauth cleared");
+    assert!(cleared_oauth.contains("Max-Age=0"));
+
+    let me = app.get_cookie("/api/v1/auth/me", &format!("fp_session={sess_tok}")).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.body["authenticated"], true);
+    assert_eq!(me.body["user"]["id"], existing.id.to_string(), "must link to existing verified-email account");
+    assert_eq!(me.body["user"]["display_name"], "Alice Poker");
+
+    let linked: (i64,) =
+        sqlx::query_as("SELECT count(*) FROM oauth_identities WHERE provider = 'google' AND user_id = $1")
+            .bind(existing.id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(linked.0, 1);
+
+    mock_task.abort();
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selfhost_mode_bypasses_auth_and_subscription_wall() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    let me = app.get("/api/v1/auth/me").await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.body["mode"], "selfhost");
+    assert_eq!(me.body["can_solve"], true);
+    assert!(me.body["storage"]["quota_bytes"].as_u64().unwrap() > 0);
+    let email_start = app.post("/api/v1/auth/email/start", json!({ "email": "a@example.com" })).await;
+    assert_eq!(email_start.status, StatusCode::BAD_REQUEST);
+    assert_eq!(email_start.body["error"]["code"], "auth_disabled");
+    assert_eq!(app.post("/api/v1/preflight", json!({ "config": river_cfg(10) })).await.status, StatusCode::OK);
     app.cleanup().await;
 }
