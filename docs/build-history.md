@@ -14,6 +14,16 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Step archived from BUILD.md on 2026-12-02 (`P3.2`)
+
+- [x] **P3.2 · Interactive Node Locking and instant Max-Exploit Best Response** · Depends on: P3.1
+  - [x] Add an inline **Lock Node** studio inside the Study Workbench: select target combos by clicking cells, filtering by hand category/suit, or choosing "Entire Range"; adjust action frequencies with linked sliders/inputs summing to 100%; support range-level frequency spread modes (**Proportional scale**, **Least EV loss**, **Least exploitable** — adapting concepts from `reference/gtopen/crates/solver/src/fit.rs` under Apache-2.0 with full notice if code is reused).
+  - [x] Add `POST /api/v1/solutions/:id/exploit` computing the opponent's exact **Max-Exploit Best Response** strategy and EV gain against the pending lock(s) in milliseconds — letting users immediately inspect how to punish a leak before deciding whether to run a full equilibrium re-solve.
+  - [x] Support **Re-solve with Locks** (creating a child/linked solved variant with locks persisted in `[[locks]]` format v2/v3), visible Lock badges in the action breadcrumb & tree, lock history with undo/clear, and strict **spot-fingerprint provenance** so editing board/ranges/sizings flags or clears stale locks rather than silently misapplying them (preventing `reference/postflop-docs/ERRORS.md` #3).
+  Evidence (2026-12-02): Added `engine/src/fit.rs` (Apache-2.0 §4 attribution to `MatthewPDingle/GTOpen@5983432`) and `SolutionView::{node_line,fit_lock,max_exploit_report}`, `POST /api/v1/solutions/{id}/{exploit,lock-fit}` (compute rate-limited, `Entitled`-gated per `D-5`/`D-14`), linked `parent_solution_id` + `title` on `POST /api/v1/solves`, `web/src/lib/solver/locks.ts`, `NodeLockStudio.svelte`, lock badges in `ActionBreadcrumb` & `/library`, and stale-lock spot-fingerprint guards in Workbench & `/setup`. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 221/221 Rust workspace release tests with PostgreSQL 18, 29/29 Vitest, strict CSP static build, and 27/27 Chromium desktop+phone Playwright E2E tests (`e2e/node-locking.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations).
+  Deployed: Live at `https://feltprep.com` (`ad33fec`, `deploy/smoke.sh https://feltprep.com` ok, `feltprep-api.service` active `8.6M` RSS, `6/6` `pnpm e2e:live` green, unauth `/exploit` & `/lock-fit` return `401`).
+  CI: green on `ad33fec` (run `46984624012` — Rust, Web, and all 5 Playwright browsers passed).
+
 ### Step archived from BUILD.md on 2026-12-02 (`P3.1`)
 
 - [x] **P3.1 · Studio Range Editor (drag painting, suit-level weights, presets, dead-card awareness)** · Depends on: P2.5
