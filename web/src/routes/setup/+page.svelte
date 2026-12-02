@@ -3,8 +3,9 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import BoardPicker from '#lib/components/BoardPicker.svelte';
-	import RangePreviewInput from '#lib/components/RangePreviewInput.svelte';
 	import SolveProgressPanel from '#lib/components/SolveProgressPanel.svelte';
+	import StudioRangeEditor from '#lib/components/StudioRangeEditor.svelte';
+	import type { PreflopPreset } from '#lib/solver/presets.ts';
 	import {
 		ApiClientError,
 		cancelSolveJob,
@@ -18,7 +19,6 @@
 		JobEvent,
 		JobView,
 		PreflightResponse,
-		RangePreset,
 		SizingPreset,
 		SolveConfig,
 		StorageMode,
@@ -233,11 +233,11 @@
 		}, 260);
 	});
 
-	function applyRangePreset(preset: RangePreset): void {
-		oopRange = preset.oop_range;
-		ipRange = preset.ip_range;
-		startingPot = preset.starting_pot;
-		effectiveStack = preset.effective_stack;
+	function applyPreflopPreset(preset: PreflopPreset): void {
+		oopRange = preset.oopRange;
+		ipRange = preset.ipRange;
+		startingPot = preset.startingPot;
+		effectiveStack = preset.effectiveStack;
 	}
 
 	function applySizingPreset(preset: SizingPreset): void {
@@ -481,7 +481,6 @@
 		closeSse?.();
 	});
 
-	const rangePresets = $derived(appSession.config?.presets.ranges ?? []);
 	const sizingPresets = $derived(appSession.config?.presets.sizings ?? []);
 	const payoutPresets = $derived(appSession.config?.presets.payouts ?? []);
 	const maxItersLimit = $derived(appSession.config?.limits.max_iterations ?? 5000);
@@ -540,56 +539,20 @@
 			</section>
 
 			<section class="fp-panel fp-section-stack gap-3" aria-label="OOP and IP ranges">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<h2 class="fp-h2 mb-0">2. OOP &amp; IP Ranges</h2>
-					<button
-						type="button"
-						class="fp-btn fp-btn-ghost fp-btn-sm"
-						onclick={() => {
-							const tmp = oopRange;
-							oopRange = ipRange;
-							ipRange = tmp;
-						}}
-					>
-						Swap OOP ↔ IP
-					</button>
-				</div>
+				<h2 class="fp-h2 mb-0">2. OOP &amp; IP Ranges</h2>
 
-				{#if rangePresets.length > 0}
-					<div class="fp-pill-row" role="group" aria-label="Curated preflop range presets">
-						{#each rangePresets as preset (preset.id)}
-							<button
-								type="button"
-								class="fp-tab-pill"
-								onclick={() => applyRangePreset(preset)}
-								title={preset.description}
-							>
-								{preset.label}
-							</button>
-						{/each}
-					</div>
-				{/if}
-
-				<div class="fp-field-grid">
-					<RangePreviewInput
-						id="setup-oop-range"
-						label="OOP Range (Out of Position)"
-						value={oopRange}
-						{boardCards}
-						onChange={(v) => {
-							oopRange = v;
-						}}
-					/>
-					<RangePreviewInput
-						id="setup-ip-range"
-						label="IP Range (In Position)"
-						value={ipRange}
-						{boardCards}
-						onChange={(v) => {
-							ipRange = v;
-						}}
-					/>
-				</div>
+				<StudioRangeEditor
+					{oopRange}
+					{ipRange}
+					{boardCards}
+					onOopChange={(v) => {
+						oopRange = v;
+					}}
+					onIpChange={(v) => {
+						ipRange = v;
+					}}
+					onApplyPresetMatchup={applyPreflopPreset}
+				/>
 			</section>
 
 			<section class="fp-panel fp-section-stack gap-3" aria-label="Pot, stacks, rake, and ICM">

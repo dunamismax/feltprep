@@ -1,8 +1,7 @@
 /**
- * Client-side PioSOLVER / Equilab range parser mirroring `engine/src/range.rs`.
- *
- * Produces exact 1,326-combo weights, live dead-card filtered combo counts against a
- * board, and a 169-cell 13x13 preview grid for the Spot Setup view.
+ * Client-side PioSOLVER / Equilab range parser, compact canonical serializer,
+ * suit-level combo inspector, and dead-card-aware 13x13 matrix builder
+ * mirroring `engine/src/range.rs`.
  */
 
 import { RANKS } from '#lib/art/manifest.ts';
@@ -11,9 +10,25 @@ export const NUM_COMBOS = 1326;
 const NUM_CARDS = 52;
 const ENGINE_RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', 'T', 'J', 'Q', 'K', 'A'] as const;
 const ENGINE_SUITS = ['c', 'd', 'h', 's'] as const;
+/** Display suit order: spades, hearts, diamonds, clubs (matching FeltPrep 4-color convention). */
+const DISPLAY_SUIT_ORDER = [3, 2, 1, 0] as const;
+
+const WEIGHT_EPS = 5e-4;
 
 export function makeCard(rank: number, suit: number): number {
 	return rank * 4 + suit;
+}
+
+export function cardRank(card: number): number {
+	return card >> 2;
+}
+
+export function cardSuit(card: number): number {
+	return card & 3;
+}
+
+export function cardToString(card: number): string {
+	return `${ENGINE_RANKS[cardRank(card)]!}${ENGINE_SUITS[cardSuit(card)]!}`;
 }
 
 export function parseCardCode(tok: string): number | null {
@@ -43,6 +58,114 @@ export function comboCards(idx: number): [number, number] {
 	}
 	const hi = idx - rowStart(lo) + lo + 1;
 	return [lo, hi];
+}
+
+/** Canonical display order for a two-card combo: higher rank first, then higher suit (s>h>d>c). */
+export function orderedComboCards(a: number, b: number): [number, number] {
+	const ra = cardRank(a);
+	const rb = cardRank(b);
+	if (ra > rb) return [a, b];
+	if (rb > ra) return [b, a];
+	return cardSuit(a) >= cardSuit(b) ? [a, b] : [b, a];
+}
+
+export function comboToString(a: number, b: number): string {
+	const [first, second] = orderedComboCards(a, b);
+	return `${cardToString(first)}${cardToString(second)}`;
+}
+
+export function cellLabel(row: number, col: number): string {
+	const r1 = RANKS[row]!;
+	const r2 = RANKS[col]!;
+	if (row === col) return `${r1}${r2}`;
+	if (row < col) return `${r1}${r2}s`;
+	return `${r2}${r1}o`;
+}
+
+export interface CellComboSpec {
+	index: number;
+	a: number;
+	b: number;
+	cardA: string;
+	cardB: string;
+	label: string;
+}
+
+export interface CellComboDetail extends CellComboSpec {
+	weight: number;
+	blocked: boolean;
+}
+
+/** Returns every concrete suit combo in a 13x13 cell in crisp display order (s, h, d, c). */
+export function cellCombos(row: number, col: number): CellComboSpec[] {
+	const out: CellComboSpec[] = [];
+	if (row === col) {
+		const r = 12 - row;
+		for (let i = 0; i < DISPLAY_SUIT_ORDER.length; i += 1) {
+			for (let j = i + 1; j < DISPLAY_SUIT_ORDER.length; j += 1) {
+				const a = makeCard(r, DISPLAY_SUIT_ORDER[i]!);
+				const b = makeCard(r, DISPLAY_SUIT_ORDER[j]!);
+				const cardA = cardToString(a);
+				const cardB = cardToString(b);
+				out.push({ index: comboIndex(a, b), a, b, cardA, cardB, label: `${cardA}${cardB}` });
+			}
+		}
+		return out;
+	}
+	if (row < col) {
+		const hi = 12 - row;
+		const lo = 12 - col;
+		for (const s of DISPLAY_SUIT_ORDER) {
+			const a = makeCard(hi, s);
+			const b = makeCard(lo, s);
+			const cardA = cardToString(a);
+			const cardB = cardToString(b);
+			out.push({ index: comboIndex(a, b), a, b, cardA, cardB, label: `${cardA}${cardB}` });
+		}
+		return out;
+	}
+	const hi = 12 - col;
+	const lo = 12 - row;
+	for (const s1 of DISPLAY_SUIT_ORDER) {
+		for (const s2 of DISPLAY_SUIT_ORDER) {
+			if (s1 === s2) continue;
+			const a = makeCard(hi, s1);
+			const b = makeCard(lo, s2);
+			const cardA = cardToString(a);
+			const cardB = cardToString(b);
+			out.push({ index: comboIndex(a, b), a, b, cardA, cardB, label: `${cardA}${cardB}` });
+		}
+	}
+	return out;
+}
+
+export function getCellComboDetails(
+	weights: Float32Array,
+	row: number,
+	col: number,
+	boardCards: readonly string[] = []
+): CellComboDetail[] {
+	const deadSet = buildDeadSet(boardCards);
+	return cellCombos(row, col).map((spec) => ({
+		...spec,
+		weight: clampWeight(weights[spec.index] ?? 0),
+		blocked: deadSet.has(spec.a) || deadSet.has(spec.b)
+	}));
+}
+
+export function clampWeight(w: number): number {
+	if (!Number.isFinite(w) || w <= 0) return 0;
+	if (w >= 1) return 1;
+	return w;
+}
+
+function buildDeadSet(boardCards: readonly string[]): Set<number> {
+	const deadSet = new Set<number>();
+	for (const code of boardCards) {
+		const id = parseCardCode(code);
+		if (id !== null) deadSet.add(id);
+	}
+	return deadSet;
 }
 
 function parseRank(ch: string): number | null {
@@ -205,6 +328,63 @@ function parseShapes(body: string): BaseShape[] {
 	return [parseBase(body)];
 }
 
+export type ParseWeightsResult = { ok: true; weights: Float32Array } | { ok: false; error: string };
+
+/**
+ * Parses a PioSOLVER / Equilab range string (or `"random"`) into a 1,326-combo
+ * weight array. When `allowEmpty` is true, an empty string returns an all-zero
+ * array (used by the interactive Range Editor after Clear).
+ */
+export function parseRangeWeights(
+	input: string,
+	options?: { allowEmpty?: boolean }
+): ParseWeightsResult {
+	const trimmed = input.trim();
+	const weights = new Float32Array(NUM_COMBOS);
+
+	if (trimmed.length === 0) {
+		if (options?.allowEmpty) {
+			return { ok: true, weights };
+		}
+		return { ok: false, error: 'Range is empty. Enter hands like "AA,KK,AKs" or "random".' };
+	}
+
+	if (trimmed.toLowerCase() === 'random') {
+		weights.fill(1.0);
+		return { ok: true, weights };
+	}
+
+	try {
+		for (const rawToken of trimmed.split(',')) {
+			const tok = rawToken.trim();
+			if (!tok) continue;
+			const colon = tok.lastIndexOf(':');
+			let shapePart = tok;
+			let weight = 1.0;
+			if (colon >= 0) {
+				shapePart = tok.slice(0, colon).trim();
+				const wStr = tok.slice(colon + 1).trim();
+				const parsed = Number(wStr);
+				if (!wStr || !Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+					throw new Error(`"${tok}": weight must be a number in 0.0..=1.0`);
+				}
+				weight = parsed;
+			}
+			for (const shape of parseShapes(shapePart)) {
+				for (const [a, b] of shapeCombos(shape)) {
+					weights[comboIndex(a, b)] = weight;
+				}
+			}
+		}
+		return { ok: true, weights };
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : 'Invalid range syntax'
+		};
+	}
+}
+
 export interface RangePreviewCell {
 	row: number;
 	col: number;
@@ -213,7 +393,15 @@ export interface RangePreviewCell {
 	maxCombos: number;
 	weightedLiveCombos: number;
 	avgWeight: number;
+	allWeightAvg: number;
+	maxWeight: number;
+	minWeight: number;
 	blockedCount: number;
+	fullyBlocked: boolean;
+	partiallyBlocked: boolean;
+	hasSuitSplit: boolean;
+	/** Per-combo weights in display order (s>h>d>c) with blocked flag, for SVG partial-fill bars. */
+	comboBars: Array<{ weight: number; blocked: boolean }>;
 }
 
 export interface ParsedRangePreview {
@@ -221,8 +409,10 @@ export interface ParsedRangePreview {
 	weights: Float32Array;
 	totalCombos: number;
 	liveCombos: number;
+	maxLiveCombos: number;
 	totalPctOf1326: number;
 	livePctOf1326: number;
+	livePctOfUnblocked: number;
 	blockedCombos: number;
 	grid: RangePreviewCell[];
 }
@@ -235,133 +425,79 @@ export interface RangeParseFailure {
 export type RangeParseResult = ParsedRangePreview | RangeParseFailure;
 
 /**
- * Parses a PioSOLVER / Equilab range string (or `"random"`) and computes exact combo
- * totals and a 169-cell 13x13 preview grid aware of dead `boardCards`.
+ * Builds the dead-card-aware 13x13 matrix preview directly from a 1,326-combo
+ * weight array. Always succeeds (even when all weights are zero), making it
+ * ideal for the interactive Range Editor.
  */
-export function parseRangePreview(
-	input: string,
+export function buildRangePreviewFromWeights(
+	weights: Float32Array,
 	boardCards: readonly string[] = []
-): RangeParseResult {
-	const trimmed = input.trim();
-	const weights = new Float32Array(NUM_COMBOS);
-
-	if (trimmed.length === 0) {
-		return { ok: false, error: 'Range is empty. Enter hands like "AA,KK,AKs" or "random".' };
-	}
-
-	if (trimmed.toLowerCase() === 'random') {
-		weights.fill(1.0);
-	} else {
-		try {
-			for (const rawToken of trimmed.split(',')) {
-				const tok = rawToken.trim();
-				if (!tok) continue;
-				const colon = tok.lastIndexOf(':');
-				let shapePart = tok;
-				let weight = 1.0;
-				if (colon >= 0) {
-					shapePart = tok.slice(0, colon).trim();
-					const wStr = tok.slice(colon + 1).trim();
-					const parsed = Number(wStr);
-					if (!wStr || !Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-						throw new Error(`"${tok}": weight must be a number in 0.0..=1.0`);
-					}
-					weight = parsed;
-				}
-				for (const shape of parseShapes(shapePart)) {
-					for (const [a, b] of shapeCombos(shape)) {
-						weights[comboIndex(a, b)] = weight;
-					}
-				}
-			}
-		} catch (err) {
-			return {
-				ok: false,
-				error: err instanceof Error ? err.message : 'Invalid range syntax'
-			};
-		}
-	}
-
-	const deadSet = new Set<number>();
-	for (const code of boardCards) {
-		const id = parseCardCode(code);
-		if (id !== null) deadSet.add(id);
-	}
-
-	const cellMax = new Int32Array(169);
-	const cellLive = new Int32Array(169);
-	const cellBlocked = new Int32Array(169);
-	const cellWeightSum = new Float64Array(169);
+): ParsedRangePreview {
+	const deadSet = buildDeadSet(boardCards);
 
 	let totalCombos = 0;
 	let liveCombos = 0;
+	let maxLiveCombos = 0;
 	let blockedCombos = 0;
-
-	for (let idx = 0; idx < NUM_COMBOS; idx += 1) {
-		const [a, b] = comboCards(idx);
-		const ra = a >> 2;
-		const rb = b >> 2;
-		const sa = a & 3;
-		const sb = b & 3;
-		const hi = Math.max(ra, rb);
-		const lo = Math.min(ra, rb);
-		let row: number;
-		let col: number;
-		if (hi === lo) {
-			row = 12 - hi;
-			col = 12 - hi;
-		} else if (sa === sb) {
-			row = 12 - hi;
-			col = 12 - lo;
-		} else {
-			row = 12 - lo;
-			col = 12 - hi;
-		}
-		const cell = row * 13 + col;
-		const w = weights[idx] ?? 0;
-		cellMax[cell] = (cellMax[cell] ?? 0) + 1;
-		totalCombos += w;
-
-		if (deadSet.has(a) || deadSet.has(b)) {
-			cellBlocked[cell] = (cellBlocked[cell] ?? 0) + 1;
-			if (w > 0) blockedCombos += w;
-		} else {
-			cellLive[cell] = (cellLive[cell] ?? 0) + 1;
-			if (w > 0) {
-				liveCombos += w;
-				cellWeightSum[cell] = (cellWeightSum[cell] ?? 0) + w;
-			}
-		}
-	}
-
-	if (liveCombos <= 0) {
-		return {
-			ok: false,
-			error:
-				totalCombos > 0
-					? 'Every combo in this range is blocked by the board cards.'
-					: 'Range contains zero active combos.'
-		};
-	}
 
 	const grid: RangePreviewCell[] = [];
 	for (let row = 0; row < 13; row += 1) {
 		for (let col = 0; col < 13; col += 1) {
-			const cell = row * 13 + col;
-			const r1 = RANKS[row]!;
-			const r2 = RANKS[col]!;
-			const label = row === col ? `${r1}${r2}` : row < col ? `${r1}${r2}s` : `${r2}${r1}o`;
-			const live = cellLive[cell] ?? 0;
-			const weighted = cellWeightSum[cell] ?? 0;
+			const specs = cellCombos(row, col);
+			let liveCount = 0;
+			let blockedCount = 0;
+			let weightedLive = 0;
+			let weightedAll = 0;
+			let liveMin = 1;
+			let liveMax = 0;
+			let allMin = 1;
+			let allMax = 0;
+			const comboBars: Array<{ weight: number; blocked: boolean }> = [];
+
+			for (const spec of specs) {
+				const w = clampWeight(weights[spec.index] ?? 0);
+				const blocked = deadSet.has(spec.a) || deadSet.has(spec.b);
+				weightedAll += w;
+				totalCombos += w;
+				if (w < allMin) allMin = w;
+				if (w > allMax) allMax = w;
+				if (blocked) {
+					blockedCount += 1;
+					if (w > 0) blockedCombos += w;
+				} else {
+					liveCount += 1;
+					maxLiveCombos += 1;
+					weightedLive += w;
+					liveCombos += w;
+					if (w < liveMin) liveMin = w;
+					if (w > liveMax) liveMax = w;
+				}
+				comboBars.push({ weight: w, blocked });
+			}
+
+			const maxCombos = specs.length;
+			const fullyBlocked = liveCount === 0;
+			const partiallyBlocked = blockedCount > 0 && liveCount > 0;
+			const effMin = liveCount > 0 ? liveMin : allMin;
+			const effMax = liveCount > 0 ? liveMax : allMax;
+			const hasSuitSplit = allMax - allMin > WEIGHT_EPS;
+
 			grid.push({
 				row,
 				col,
-				label,
-				liveCombos: live,
-				maxCombos: cellMax[cell] ?? 0,
-				weightedLiveCombos: weighted,
-				avgWeight: live > 0 ? weighted / live : 0,
-				blockedCount: cellBlocked[cell] ?? 0
+				label: cellLabel(row, col),
+				liveCombos: liveCount,
+				maxCombos,
+				weightedLiveCombos: weightedLive,
+				avgWeight: liveCount > 0 ? weightedLive / liveCount : 0,
+				allWeightAvg: maxCombos > 0 ? weightedAll / maxCombos : 0,
+				maxWeight: effMax,
+				minWeight: effMin,
+				blockedCount,
+				fullyBlocked,
+				partiallyBlocked,
+				hasSuitSplit,
+				comboBars
 			});
 		}
 	}
@@ -371,9 +507,263 @@ export function parseRangePreview(
 		weights,
 		totalCombos,
 		liveCombos,
+		maxLiveCombos,
 		totalPctOf1326: (totalCombos / NUM_COMBOS) * 100,
 		livePctOf1326: (liveCombos / NUM_COMBOS) * 100,
+		livePctOfUnblocked: maxLiveCombos > 0 ? (liveCombos / maxLiveCombos) * 100 : 0,
 		blockedCombos,
 		grid
 	};
+}
+
+/**
+ * Parses a PioSOLVER / Equilab range string (or `"random"`) and computes exact combo
+ * totals and a 169-cell 13x13 preview grid aware of dead `boardCards`.
+ * Rejects empty or completely board-blocked ranges for SolveConfig validation.
+ */
+export function parseRangePreview(
+	input: string,
+	boardCards: readonly string[] = []
+): RangeParseResult {
+	const parsed = parseRangeWeights(input, { allowEmpty: false });
+	if (!parsed.ok) return parsed;
+
+	const preview = buildRangePreviewFromWeights(parsed.weights, boardCards);
+	if (preview.liveCombos <= 0) {
+		return {
+			ok: false,
+			error:
+				preview.totalCombos > 0
+					? 'Every combo in this range is blocked by the board cards.'
+					: 'Range contains zero active combos.'
+		};
+	}
+	return preview;
+}
+
+function quantizeWeight(w: number): number {
+	const c = clampWeight(w);
+	if (c <= WEIGHT_EPS) return 0;
+	if (c >= 1 - WEIGHT_EPS) return 1;
+	return Math.round(c * 1000) / 1000;
+}
+
+function formatWeightToken(base: string, qWeight: number): string {
+	if (qWeight >= 1 - WEIGHT_EPS) return base;
+	return `${base}:${Number(qWeight.toFixed(3)).toString()}`;
+}
+
+interface UniformCellInfo {
+	uniform: boolean;
+	weight: number;
+	combos: Array<{ label: string; weight: number }>;
+}
+
+function inspectCellForSerialize(weights: Float32Array, row: number, col: number): UniformCellInfo {
+	const specs = cellCombos(row, col);
+	const combos = specs.map((s) => ({
+		label: s.label,
+		weight: quantizeWeight(weights[s.index] ?? 0)
+	}));
+	const first = combos[0]?.weight ?? 0;
+	const uniform = combos.every((c) => Math.abs(c.weight - first) <= WEIGHT_EPS);
+	return { uniform, weight: first, combos };
+}
+
+/**
+ * Serializes a 1,326-combo weight array into compact, canonical PioSOLVER / Equilab
+ * range notation accepted verbatim by `engine/src/range.rs` (`Range::parse`).
+ *
+ * - All 1,326 combos at weight 1 -> `"random"`
+ * - All 1,326 combos at weight 0 -> `""`
+ * - Consecutive uniform pairs collapse into `TT+` or `99-66` (with `:w` if < 1)
+ * - Consecutive uniform suited/offsuit hands per high rank collapse into `ATs+` or `A5s-A2s`
+ * - Non-uniform suit-split cells emit explicit suit combos (`AsKs,AhKh:0.5`)
+ */
+export function serializeRangeWeights(weights: Float32Array): string {
+	let allOne = true;
+	let anyPositive = false;
+	for (let i = 0; i < NUM_COMBOS; i += 1) {
+		const q = quantizeWeight(weights[i] ?? 0);
+		if (q > 0) anyPositive = true;
+		if (q < 1) allOne = false;
+	}
+	if (!anyPositive) return '';
+	if (allOne) return 'random';
+
+	const tokens: string[] = [];
+
+	// 1. Pocket pairs: row 0 (AA) down to row 12 (22)
+	const pairCells: UniformCellInfo[] = [];
+	for (let i = 0; i < 13; i += 1) {
+		pairCells.push(inspectCellForSerialize(weights, i, i));
+	}
+	let pIdx = 0;
+	while (pIdx < 13) {
+		const info = pairCells[pIdx]!;
+		if (info.uniform && info.weight > 0) {
+			const start = pIdx;
+			const w = info.weight;
+			while (
+				pIdx + 1 < 13 &&
+				pairCells[pIdx + 1]!.uniform &&
+				Math.abs(pairCells[pIdx + 1]!.weight - w) <= WEIGHT_EPS
+			) {
+				pIdx += 1;
+			}
+			const end = pIdx;
+			const startLabel = cellLabel(start, start);
+			const endLabel = cellLabel(end, end);
+			let base: string;
+			if (start === end) {
+				base = startLabel;
+			} else if (start === 0) {
+				base = `${endLabel}+`;
+			} else {
+				base = `${startLabel}-${endLabel}`;
+			}
+			tokens.push(formatWeightToken(base, w));
+		} else if (!info.uniform) {
+			for (const c of info.combos) {
+				if (c.weight > 0) tokens.push(formatWeightToken(c.label, c.weight));
+			}
+		}
+		pIdx += 1;
+	}
+
+	// 2. Suited hands: row hi (0=A..11=3), col lo (row+1..12)
+	for (let row = 0; row < 12; row += 1) {
+		const infos: Array<{ col: number; info: UniformCellInfo }> = [];
+		for (let col = row + 1; col < 13; col += 1) {
+			infos.push({ col, info: inspectCellForSerialize(weights, row, col) });
+		}
+		let k = 0;
+		while (k < infos.length) {
+			const cur = infos[k]!;
+			if (cur.info.uniform && cur.info.weight > 0) {
+				const startK = k;
+				const w = cur.info.weight;
+				while (
+					k + 1 < infos.length &&
+					infos[k + 1]!.info.uniform &&
+					Math.abs(infos[k + 1]!.info.weight - w) <= WEIGHT_EPS
+				) {
+					k += 1;
+				}
+				const endK = k;
+				const startLabel = cellLabel(row, infos[startK]!.col);
+				const endLabel = cellLabel(row, infos[endK]!.col);
+				let base: string;
+				if (startK === endK) {
+					base = startLabel;
+				} else if (startK === 0) {
+					base = `${endLabel}+`;
+				} else {
+					base = `${startLabel}-${endLabel}`;
+				}
+				tokens.push(formatWeightToken(base, w));
+			} else if (!cur.info.uniform) {
+				for (const c of cur.info.combos) {
+					if (c.weight > 0) tokens.push(formatWeightToken(c.label, c.weight));
+				}
+			}
+			k += 1;
+		}
+	}
+
+	// 3. Offsuit hands: col hi (0=A..11=3), row lo (col+1..12)
+	for (let col = 0; col < 12; col += 1) {
+		const infos: Array<{ row: number; info: UniformCellInfo }> = [];
+		for (let row = col + 1; row < 13; row += 1) {
+			infos.push({ row, info: inspectCellForSerialize(weights, row, col) });
+		}
+		let k = 0;
+		while (k < infos.length) {
+			const cur = infos[k]!;
+			if (cur.info.uniform && cur.info.weight > 0) {
+				const startK = k;
+				const w = cur.info.weight;
+				while (
+					k + 1 < infos.length &&
+					infos[k + 1]!.info.uniform &&
+					Math.abs(infos[k + 1]!.info.weight - w) <= WEIGHT_EPS
+				) {
+					k += 1;
+				}
+				const endK = k;
+				const startLabel = cellLabel(infos[startK]!.row, col);
+				const endLabel = cellLabel(infos[endK]!.row, col);
+				let base: string;
+				if (startK === endK) {
+					base = startLabel;
+				} else if (startK === 0) {
+					base = `${endLabel}+`;
+				} else {
+					base = `${startLabel}-${endLabel}`;
+				}
+				tokens.push(formatWeightToken(base, w));
+			} else if (!cur.info.uniform) {
+				for (const c of cur.info.combos) {
+					if (c.weight > 0) tokens.push(formatWeightToken(c.label, c.weight));
+				}
+			}
+			k += 1;
+		}
+	}
+
+	return tokens.join(',');
+}
+
+/** Mutates a copy of `weights` setting every combo in `(row, col)` to `weight`. */
+export function setCellWeight(
+	weights: Float32Array,
+	row: number,
+	col: number,
+	weight: number
+): Float32Array {
+	const next = new Float32Array(weights);
+	const w = clampWeight(weight);
+	for (const spec of cellCombos(row, col)) {
+		next[spec.index] = w;
+	}
+	return next;
+}
+
+/** Mutates a copy of `weights` setting one explicit combo index to `weight`. */
+export function setComboWeight(
+	weights: Float32Array,
+	comboIdx: number,
+	weight: number
+): Float32Array {
+	const next = new Float32Array(weights);
+	next[comboIdx] = clampWeight(weight);
+	return next;
+}
+
+/**
+ * Computes whether clicking `(row, col)` with `brushWeight` should toggle to erase (0):
+ * true when every combo (or every live combo) in the cell is already at `brushWeight` > 0.
+ */
+export function shouldEraseCellOnClick(
+	weights: Float32Array,
+	row: number,
+	col: number,
+	brushWeight: number,
+	boardCards: readonly string[] = []
+): boolean {
+	if (brushWeight <= WEIGHT_EPS) return true;
+	const deadSet = buildDeadSet(boardCards);
+	const specs = cellCombos(row, col);
+	const liveSpecs = specs.filter((s) => !deadSet.has(s.a) && !deadSet.has(s.b));
+	const targetSpecs = liveSpecs.length > 0 ? liveSpecs : specs;
+	return targetSpecs.every((s) => Math.abs((weights[s.index] ?? 0) - brushWeight) < 0.005);
+}
+
+/** Checks if two 1,326-combo weight arrays are identical within epsilon. */
+export function weightsEqual(a: Float32Array, b: Float32Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (Math.abs((a[i] ?? 0) - (b[i] ?? 0)) > WEIGHT_EPS) return false;
+	}
+	return true;
 }
