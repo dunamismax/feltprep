@@ -30,7 +30,7 @@ feltprep.com {
 	rate_limit {
 		zone feltprep_auth {
 			match {
-				path /api/v1/auth/*
+				path /api/v1/auth/google/* /api/v1/auth/logout
 			}
 			key {remote_host}
 			events 30
