@@ -32,6 +32,14 @@
 		viewedPlayer: Player;
 		selectedHand: string;
 		payoffUnit: PayoffUnit;
+		overrideGrid?: readonly GridCellStrategy[] | null;
+		overrideRangeFreqs?: readonly number[] | null;
+		overrideActions?: readonly ActionView[] | null;
+		overrideBanner?: string | null;
+		onDismissOverride?: () => void;
+		lockCellSelectionMode?: boolean;
+		selectedLockCells?: ReadonlySet<string>;
+		onToggleLockCell?: (label: string) => void;
 		onSelectHand: (label: string) => void;
 		onSelectOverlay: (overlay: GridOverlay) => void;
 		onSelectPlayer: (player: Player) => void;
@@ -44,6 +52,14 @@
 		viewedPlayer,
 		selectedHand,
 		payoffUnit,
+		overrideGrid = null,
+		overrideRangeFreqs = null,
+		overrideActions = null,
+		overrideBanner = null,
+		onDismissOverride,
+		lockCellSelectionMode = false,
+		selectedLockCells,
+		onToggleLockCell,
 		onSelectHand,
 		onSelectOverlay,
 		onSelectPlayer
@@ -51,8 +67,12 @@
 
 	let hoveredHand = $state<string | null>(null);
 
-	const actions = $derived<readonly ActionView[]>(snapshot.node.actions ?? []);
+	const actions = $derived<readonly ActionView[]>(overrideActions ?? snapshot.node.actions ?? []);
 	const actionColors = $derived(actions.map((a) => actionVisual(a, actions)));
+	const activeGrid = $derived<readonly GridCellStrategy[]>(overrideGrid ?? snapshot.grid);
+	const activeRangeFreqs = $derived<readonly number[] | null>(
+		overrideRangeFreqs ?? snapshot.range_action_freqs
+	);
 
 	const analysisByLabel = $derived.by(() => {
 		const map: Record<string, GridCellAnalysis> = {};
@@ -86,7 +106,7 @@
 	}
 
 	const cells = $derived<CellDisplay[]>(
-		snapshot.grid.map((strat) => {
+		activeGrid.map((strat) => {
 			const anal = analysisByLabel[strat.label] ?? null;
 			const muted = strat.reach <= 0;
 			const segments: Array<{ x: number; w: number; fill: string }> = [];
@@ -201,6 +221,17 @@
 		</div>
 	</div>
 
+	{#if overrideBanner}
+		<div class="fp-lock-preview-banner" role="status">
+			<span>{overrideBanner}</span>
+			{#if onDismissOverride}
+				<button type="button" class="fp-btn fp-btn-ghost fp-btn-sm" onclick={onDismissOverride}>
+					Exit Preview
+				</button>
+			{/if}
+		</div>
+	{/if}
+
 	<div class="fp-hover-strip" aria-live="polite" aria-label="Active hand class summary">
 		{#if activeCell}
 			<div class="flex flex-wrap items-center gap-3">
@@ -224,7 +255,7 @@
 											fill={actionColors[idx]?.bg ?? '#334e6e'}
 										/>
 									</svg>
-									<span>{act.text}: {formatPct(freq)}</span>
+									<span>{act.short_code} {formatPct(freq)}</span>
 								</span>
 							{/if}
 						{/each}
@@ -255,14 +286,17 @@
 	<div class="fp-matrix-13" role="group" aria-label="13 by 13 hand class strategy grid">
 		{#each cells as cell (cell.strat.label)}
 			{@const isSelected = cell.strat.label === selectedHand}
+			{@const isLockTarget = Boolean(
+				lockCellSelectionMode && selectedLockCells?.has(cell.strat.label)
+			)}
 			<button
 				type="button"
-				class="fp-mcell {isSelected ? 'fp-mcell-selected' : ''} {cell.muted
-					? 'fp-mcell-muted'
-					: ''}"
+				class="fp-mcell {isSelected ? 'fp-mcell-selected' : ''} {isLockTarget
+					? 'fp-mcell-lock-target'
+					: ''} {cell.muted ? 'fp-mcell-muted' : ''}"
 				data-hand={cell.strat.label}
-				aria-pressed={isSelected}
-				title={`${cell.strat.label}${cell.muted ? ' (zero reach)' : ` · ${cell.metricText}`}`}
+				aria-pressed={lockCellSelectionMode ? isLockTarget : isSelected}
+				title={`${cell.strat.label}${cell.muted ? ' (zero reach)' : ` · ${cell.metricText}`}${lockCellSelectionMode ? ' · Click to toggle lock target' : ''}`}
 				onmouseenter={() => {
 					hoveredHand = cell.strat.label;
 				}}
@@ -272,7 +306,13 @@
 				onfocus={() => {
 					hoveredHand = cell.strat.label;
 				}}
-				onclick={() => onSelectHand(cell.strat.label)}
+				onclick={() => {
+					if (lockCellSelectionMode && onToggleLockCell) {
+						onToggleLockCell(cell.strat.label);
+					} else {
+						onSelectHand(cell.strat.label);
+					}
+				}}
 			>
 				<svg
 					class="fp-mcell-bg"
@@ -298,7 +338,7 @@
 	</div>
 
 	<div class="fp-legend-row" aria-label="Matrix legend">
-		{#if overlay === 'strategy' && actions.length > 0 && actingPlayer === viewedPlayer}
+		{#if overlay === 'strategy' && actions.length > 0 && (overrideGrid !== null || actingPlayer === viewedPlayer)}
 			{#each actions as act, idx (act.child)}
 				<span class="fp-legend-item num">
 					<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
@@ -313,8 +353,8 @@
 					</svg>
 					<span>
 						{act.text}
-						{#if snapshot.range_action_freqs && snapshot.range_action_freqs[idx] !== undefined}
-							({formatPct(snapshot.range_action_freqs[idx])})
+						{#if activeRangeFreqs && activeRangeFreqs[idx] !== undefined}
+							({formatPct(activeRangeFreqs[idx])})
 						{/if}
 					</span>
 				</span>

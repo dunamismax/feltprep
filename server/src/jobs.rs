@@ -242,6 +242,8 @@ pub struct Job {
     pub owner: Option<Uuid>,
     pub user_quota_bytes: u64,
     pub kind: JobKind,
+    pub parent_solution_id: Option<Uuid>,
+    pub title: Option<String>,
     pub config: SolveConfig,
     pub storage: Storage,
     pub report_every: u64,
@@ -285,7 +287,7 @@ impl Job {
             queue_position: live.queue_position,
             parent_solution_id: match self.kind {
                 JobKind::Resume { parent } => Some(parent),
-                JobKind::Solve => None,
+                JobKind::Solve => self.parent_solution_id,
             },
             created_at: self.created_at,
             started_at: live.started_at,
@@ -372,6 +374,8 @@ pub struct NewJob {
     pub owner: Option<Uuid>,
     pub user_quota_bytes: u64,
     pub kind: JobKind,
+    pub parent_solution_id: Option<Uuid>,
+    pub title: Option<String>,
     pub config: SolveConfig,
     pub storage: Storage,
     pub report_every: u64,
@@ -499,6 +503,8 @@ impl JobManager {
             owner: new.owner,
             user_quota_bytes: new.user_quota_bytes,
             kind: new.kind,
+            parent_solution_id: new.parent_solution_id,
+            title: new.title,
             config: new.config,
             storage: new.storage,
             report_every: new.report_every,
@@ -534,7 +540,7 @@ impl JobManager {
         })
         .bind(match job.kind {
             JobKind::Resume { parent } => Some(parent),
-            JobKind::Solve => None,
+            JobKind::Solve => job.parent_solution_id,
         })
         .bind(street)
         .bind(&job.config.board)
@@ -866,15 +872,20 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
     let is_resume = matches!(job.kind, JobKind::Resume { .. });
     let parent_solution_id = match job.kind {
         JobKind::Resume { parent } => Some(parent),
-        JobKind::Solve => None,
+        JobKind::Solve => job.parent_solution_id,
     };
+    let has_locks = !cfg.locks.is_empty();
+    let title = job
+        .title
+        .clone()
+        .unwrap_or_else(|| crate::store::default_title_with_flags(&street, &board, is_resume, has_locks));
 
     let record = crate::store::NewSolutionRecord {
         id: solution_id,
         user_id: job.owner,
-        title: crate::store::default_title(&street, &board, is_resume),
+        title,
         notes: String::new(),
-        tags: Vec::new(),
+        tags: if has_locks { vec!["locked".to_string()] } else { Vec::new() },
         street,
         board,
         pot: cfg.starting_pot,
@@ -885,7 +896,7 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
         exploitability_pct: sol.meta.exploitability_pct_of_pot,
         root_evs: sol.meta.root_evs.zero_sum,
         node_count: sol.node_count,
-        has_locks: !cfg.locks.is_empty(),
+        has_locks,
         storage_mode: job.storage,
         file_bytes,
         checkpoint_bytes,

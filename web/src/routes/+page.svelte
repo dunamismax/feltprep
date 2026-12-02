@@ -5,6 +5,7 @@
 	import { cardAssetPath } from '#lib/art/manifest.ts';
 	import ActionBreadcrumb from '#lib/components/ActionBreadcrumb.svelte';
 	import ComboInspector from '#lib/components/ComboInspector.svelte';
+	import NodeLockStudio from '#lib/components/NodeLockStudio.svelte';
 	import RunoutExplorer from '#lib/components/RunoutExplorer.svelte';
 	import SolveProgressPanel from '#lib/components/SolveProgressPanel.svelte';
 	import StrategyGrid from '#lib/components/StrategyGrid.svelte';
@@ -18,27 +19,40 @@
 		getNodeSnapshot,
 		getSolution,
 		patchSolution,
+		postSolutionExploit,
+		postSolve,
 		resumeSolution,
 		subscribeJobEvents
 	} from '#lib/solver/api.ts';
 	import type {
+		ExploitResponse,
 		JobEvent,
 		JobView,
 		NodeAnalysisView,
+		NodeLockConfig,
 		NodeSnapshot,
 		Player,
 		RunoutMatrix,
 		SolutionDetail,
-		SolutionSummary
+		SolutionSummary,
+		SolveConfig
 	} from '#lib/solver/api-types.ts';
 	import {
 		comboToGridLabel,
 		formatEvShort,
 		formatNumber,
 		formatUnitSuffix,
+		playerLabel,
 		streetLabel,
 		type GridOverlay
 	} from '#lib/solver/grid.ts';
+	import {
+		buildGridFromFlatStrategy,
+		buildNodeLocksForSolve,
+		computeSpotFingerprint,
+		type LockSelectionScope,
+		type PendingNodeLock
+	} from '#lib/solver/locks.ts';
 	import { appSession } from '#lib/solver/session.svelte.ts';
 
 	const VALID_OVERLAYS: readonly GridOverlay[] = ['strategy', 'ev', 'regret', 'equity', 'eqr'];
@@ -66,11 +80,25 @@
 	let loadingRunouts = $state(false);
 	let errorMessage = $state<string | null>(null);
 
-	// Solve Deeper (resume) live job state
+	// Solve Deeper (resume) & Re-solve with Locks live job state
 	let resumeJob = $state<JobView | null>(null);
 	let resumeCancelling = $state(false);
 	let resumeError = $state<string | null>(null);
+	let solvingLocked = $state(false);
 	let closeResumeSse: (() => void) | null = null;
+
+	// Interactive Node Lock Studio & Instant Max-Exploit state (P3.2)
+	let lockStudioOpen = $state(false);
+	let pendingLocks = $state<PendingNodeLock[]>([]);
+	let lockUndoStack = $state<PendingNodeLock[][]>([]);
+	let lockRedoStack = $state<PendingNodeLock[][]>([]);
+	let lockScope = $state<LockSelectionScope>('all');
+	let selectedLockCells = $state<string[]>([]);
+	let exploitReport = $state<ExploitResponse | null>(null);
+	let exploitLoading = $state(false);
+	let exploitError = $state<string | null>(null);
+	let viewingExploitGrid = $state(false);
+	let exploitAbort: AbortController | null = null;
 
 	// Quick inline metadata editor for user-owned solutions
 	let editingMeta = $state(false);
@@ -187,6 +215,18 @@
 		filterRunoutsByCombo = false;
 		try {
 			const loaded = await getSolution(idOrSlug);
+			const prevFp = detail ? computeSpotFingerprint($state.snapshot(detail.config)) : null;
+			const nextFp = computeSpotFingerprint(loaded.config);
+			if (loaded.id !== detail?.id || prevFp !== nextFp) {
+				pendingLocks = [];
+				lockUndoStack = [];
+				lockRedoStack = [];
+				selectedLockCells = [];
+				exploitAbort?.abort();
+				exploitReport = null;
+				exploitError = null;
+				viewingExploitGrid = false;
+			}
 			detail = loaded;
 			activeSolutionId = loaded.id;
 			currentNodeId = Math.max(0, Math.min(nodeId, Math.max(0, loaded.node_count - 1)));
@@ -622,13 +662,293 @@
 
 	function handleDuplicateToSetup(): void {
 		if (!detail) return;
+		const cfgCopy = JSON.parse(JSON.stringify($state.snapshot(detail.config))) as SolveConfig;
 		appSession.stageSetupDraft({
-			config: JSON.parse(JSON.stringify($state.snapshot(detail.config))),
+			config: cfgCopy,
 			storage: detail.storage_mode,
-			sourceTitle: detail.title
+			sourceTitle: detail.title,
+			originSpotFingerprint: computeSpotFingerprint(cfgCopy),
+			parentSolutionId: detail.id
 		});
 		void goto(setupHref);
 	}
+
+	const spotFingerprint = $derived(
+		detail ? computeSpotFingerprint($state.snapshot(detail.config)) : ''
+	);
+
+	const lockedNodeIds = $derived(new Set((detail?.meta.locks ?? []).map((l) => l.node)));
+	const pendingLockNodeIds = $derived(new Set(pendingLocks.map((l) => l.node)));
+	const selectedLockCellSet = $derived(new Set(selectedLockCells));
+
+	function clonePendingList(list: readonly PendingNodeLock[]): PendingNodeLock[] {
+		return list.map((item) => ({
+			...item,
+			strategy: [...item.strategy],
+			rangeFreqs: [...item.rangeFreqs]
+		}));
+	}
+
+	function pushLockHistory(next: PendingNodeLock[]): void {
+		const prev = clonePendingList(pendingLocks);
+		lockUndoStack = [...lockUndoStack.slice(-39), prev];
+		lockRedoStack = [];
+		pendingLocks = next;
+		exploitReport = null;
+		exploitError = null;
+		viewingExploitGrid = false;
+	}
+
+	function handleStageNodeLock(lock: PendingNodeLock): void {
+		const existingIdx = pendingLocks.findIndex((l) => l.node === lock.node);
+		const next =
+			existingIdx >= 0
+				? pendingLocks.map((l, i) => (i === existingIdx ? lock : l))
+				: [...pendingLocks, lock];
+		pushLockHistory(next);
+	}
+
+	function handleRemovePendingLock(nodeId: number): void {
+		if (!pendingLocks.some((l) => l.node === nodeId)) return;
+		pushLockHistory(pendingLocks.filter((l) => l.node !== nodeId));
+	}
+
+	function handleClearAllLocks(): void {
+		if (pendingLocks.length === 0) return;
+		pushLockHistory([]);
+	}
+
+	function handleUndoLock(): void {
+		if (lockUndoStack.length === 0) return;
+		const prev = lockUndoStack[lockUndoStack.length - 1]!;
+		lockUndoStack = lockUndoStack.slice(0, -1);
+		lockRedoStack = [...lockRedoStack.slice(-39), clonePendingList(pendingLocks)];
+		pendingLocks = prev;
+		exploitReport = null;
+		viewingExploitGrid = false;
+	}
+
+	function handleRedoLock(): void {
+		if (lockRedoStack.length === 0) return;
+		const next = lockRedoStack[lockRedoStack.length - 1]!;
+		lockRedoStack = lockRedoStack.slice(0, -1);
+		lockUndoStack = [...lockUndoStack.slice(-39), clonePendingList(pendingLocks)];
+		pendingLocks = next;
+		exploitReport = null;
+		viewingExploitGrid = false;
+	}
+
+	function handleToggleLockCell(label: string): void {
+		if (selectedLockCells.includes(label)) {
+			selectedLockCells = selectedLockCells.filter((c) => c !== label);
+		} else {
+			selectedLockCells = [...selectedLockCells, label];
+		}
+	}
+
+	function handleAddCurrentHandCell(): void {
+		if (!selectedHand || selectedLockCells.includes(selectedHand)) return;
+		selectedLockCells = [...selectedLockCells, selectedHand];
+	}
+
+	async function handlePreviewExploit(hero?: Player, inspectNode?: number): Promise<void> {
+		if (!detail) return;
+		if (appSession.isHosted && !appSession.canSolve) {
+			appSession.openSignIn(
+				'Sign in with Google and hold an active subscription to preview Max-Exploit Best Response on feltprep.com.'
+			);
+			return;
+		}
+		exploitAbort?.abort();
+		const ac = new AbortController();
+		exploitAbort = ac;
+		exploitLoading = true;
+		exploitError = null;
+		try {
+			const overrides = pendingLocks
+				.filter((l) => l.spotFingerprint === spotFingerprint)
+				.map((l) => ({
+					node: l.node,
+					player: l.player,
+					strategy: l.strategy
+				}));
+			const res = await postSolutionExploit(
+				detail.id,
+				{
+					hero,
+					locks: overrides,
+					inspect_node: inspectNode
+				},
+				ac.signal
+			);
+			if (ac.signal.aborted) return;
+			exploitReport = res;
+			if (inspectNode !== undefined && res.inspected) {
+				viewingExploitGrid = true;
+				overlay = 'strategy';
+			}
+		} catch (err) {
+			if ((err as Error).name === 'AbortError') return;
+			if (err instanceof ApiClientError && (err.status === 401 || err.status === 402)) {
+				appSession.openSignIn(err.message);
+			} else {
+				exploitError = err instanceof Error ? err.message : 'Unable to compute Max-Exploit.';
+			}
+		} finally {
+			if (!ac.signal.aborted) {
+				exploitLoading = false;
+			}
+		}
+	}
+
+	function mergedLockedConfigForSolve(): { config: SolveConfig; staleCount: number } | null {
+		if (!detail) return null;
+		const baseCfg = JSON.parse(JSON.stringify($state.snapshot(detail.config))) as SolveConfig;
+		const { locks: newLocks, staleCount } = buildNodeLocksForSolve(pendingLocks, spotFingerprint);
+		const byLine: Record<string, NodeLockConfig> = {};
+		for (const existing of baseCfg.locks ?? []) {
+			byLine[`${existing.player}:${existing.line}`] = existing;
+		}
+		for (const fresh of newLocks) {
+			byLine[`${fresh.player}:${fresh.line}`] = fresh;
+		}
+		baseCfg.locks = Object.values(byLine);
+		return { config: baseCfg, staleCount };
+	}
+
+	async function handleResolveWithLocks(): Promise<void> {
+		if (!detail || pendingLocks.length === 0) return;
+		if (appSession.isHosted && !appSession.canSolve) {
+			appSession.openSignIn(
+				'Sign in with Google and hold an active subscription to re-solve with node locks on feltprep.com.'
+			);
+			return;
+		}
+		const built = mergedLockedConfigForSolve();
+		if (!built || !built.config.locks || built.config.locks.length === 0) {
+			resumeError = 'No valid node locks are staged for the current spot.';
+			return;
+		}
+		if (built.staleCount > 0) {
+			resumeError = `${built.staleCount} stale lock(s) did not match the current spot and were excluded.`;
+		} else {
+			resumeError = null;
+		}
+		solvingLocked = true;
+		resumeCancelling = false;
+		closeResumeSse?.();
+		try {
+			const cleanBaseTitle = detail.title.replace(/\s*\(locked\)\s*$/i, '').trim();
+			const job = await postSolve({
+				config: built.config,
+				storage: detail.storage_mode,
+				parent_solution_id: detail.id,
+				title: `${cleanBaseTitle} (locked)`
+			});
+			resumeJob = job;
+			closeResumeSse = subscribeJobEvents(job.events_url, {
+				onSnapshot: (snapJob) => {
+					const alreadyTerminal =
+						resumeJob &&
+						(resumeJob.status === 'completed' ||
+							resumeJob.status === 'cancelled' ||
+							resumeJob.status === 'failed');
+					const incomingTerminal =
+						snapJob.status === 'completed' ||
+						snapJob.status === 'cancelled' ||
+						snapJob.status === 'failed';
+					if (alreadyTerminal && !incomingTerminal) return;
+					resumeJob = snapJob;
+					if (incomingTerminal) {
+						resumeCancelling = false;
+						solvingLocked = false;
+					}
+					if (snapJob.status === 'completed' && snapJob.result?.solution_id) {
+						lockStudioOpen = false;
+						void openSolution(snapJob.result.solution_id, currentNodeId, {
+							preserveHand: true,
+							replaceUrl: false
+						});
+					}
+				},
+				onEvent: (ev) => {
+					if (ev.type === 'completed' || ev.type === 'cancelled' || ev.type === 'failed') {
+						solvingLocked = false;
+					}
+					if (ev.type === 'completed') {
+						lockStudioOpen = false;
+					}
+					applyResumeEvent(ev);
+				}
+			});
+		} catch (err) {
+			solvingLocked = false;
+			if (err instanceof ApiClientError && (err.status === 401 || err.status === 402)) {
+				appSession.openSignIn(err.message);
+			} else {
+				resumeError = err instanceof Error ? err.message : 'Unable to start locked re-solve.';
+			}
+		}
+	}
+
+	function handleOpenInSetupWithLocks(): void {
+		if (!detail) return;
+		const built = mergedLockedConfigForSolve();
+		if (!built) return;
+		appSession.stageSetupDraft({
+			config: built.config,
+			storage: detail.storage_mode,
+			sourceTitle: detail.title,
+			originSpotFingerprint: spotFingerprint,
+			parentSolutionId: detail.id
+		});
+		void goto(setupHref);
+	}
+
+	const activePendingLockHere = $derived.by(() => {
+		const nodeId = snapshot?.node.id;
+		if (nodeId === undefined) return null;
+		return pendingLocks.find((l) => l.node === nodeId) ?? null;
+	});
+
+	const pendingLockPreviewGrid = $derived.by(() => {
+		if (
+			!snapshot ||
+			!activePendingLockHere ||
+			snapshot.node.kind !== 'decision' ||
+			viewedPlayer !== snapshot.node.player
+		) {
+			return null;
+		}
+		return buildGridFromFlatStrategy(
+			snapshot,
+			activePendingLockHere.strategy,
+			snapshot.node.actions?.length ?? 0
+		);
+	});
+
+	const gridOverride = $derived.by(() => {
+		if (viewingExploitGrid && exploitReport?.inspected) {
+			const ins = exploitReport.inspected;
+			return {
+				grid: ins.grid,
+				rangeFreqs: ins.br_freqs,
+				actions: ins.actions,
+				banner: `Viewing ${playerLabel(ins.player)} Max-Exploit Best Response at ${ins.line || 'root'} (Max Δ ${(ins.max_freq_delta * 100).toFixed(1)}%)`,
+				dismissible: true
+			};
+		}
+		if (pendingLockPreviewGrid && activePendingLockHere) {
+			return {
+				grid: pendingLockPreviewGrid,
+				rangeFreqs: activePendingLockHere.rangeFreqs,
+				actions: null,
+				banner: `Previewing pending lock (${activePendingLockHere.summary}) — click Preview Max-Exploit or Re-solve with Locks`,
+				dismissible: false
+			};
+		}
+		return null;
+	});
 
 	async function handleSaveMeta(ev: SubmitEvent): Promise<void> {
 		ev.preventDefault();
@@ -695,6 +1015,7 @@
 	onDestroy(() => {
 		nodeAbort?.abort();
 		runoutAbort?.abort();
+		exploitAbort?.abort();
 		closeResumeSse?.();
 	});
 
@@ -784,6 +1105,26 @@
 							{/if}
 							{#if detail.payoff_unit === 'cste'}
 								<span class="fp-badge-i16">Tournament ICM (general-sum)</span>
+							{/if}
+							{#if detail.meta.locks.length > 0}
+								<span class="fp-badge-lock-pending">
+									{detail.meta.locks.length} Locked {detail.meta.locks.length === 1
+										? 'Node'
+										: 'Nodes'}
+								</span>
+							{/if}
+							{#if detail.parent_solution_id}
+								<button
+									type="button"
+									class="fp-badge-link"
+									onclick={() => {
+										if (detail?.parent_solution_id) {
+											void openSolution(detail.parent_solution_id, 0);
+										}
+									}}
+								>
+									← Parent Spot
+								</button>
 							{/if}
 							<span class="fp-help num">
 								{detail.iterations} iters · {detail.node_count.toLocaleString()} nodes
@@ -940,10 +1281,93 @@
 			</div>
 		{/if}
 
+		{#if detail && detail.meta.locks.length > 0}
+			<div
+				class="fp-pill-row items-center"
+				role="group"
+				aria-label="Persisted node locks in this solution"
+			>
+				<span class="fp-help">Locked nodes:</span>
+				{#each detail.meta.locks as savedLock (savedLock.node)}
+					<button
+						type="button"
+						class="fp-tab-pill fp-tab-pill-xs"
+						aria-pressed={currentNodeId === savedLock.node}
+						onclick={() => handleSelectNode(savedLock.node)}
+					>
+						{playerLabel(savedLock.player)} · {savedLock.line ? savedLock.line : 'root'}
+					</button>
+				{/each}
+			</div>
+		{/if}
+
 		{#if snapshot}
-			<ActionBreadcrumb {snapshot} onSelectNode={handleSelectNode} />
+			<ActionBreadcrumb
+				{snapshot}
+				{lockedNodeIds}
+				{pendingLockNodeIds}
+				{lockStudioOpen}
+				onSelectNode={handleSelectNode}
+				onToggleLockStudio={() => {
+					lockStudioOpen = !lockStudioOpen;
+					if (!lockStudioOpen) {
+						viewingExploitGrid = false;
+					} else if (snapshot?.node.kind === 'decision' && snapshot.node.player !== undefined) {
+						if (viewedPlayer !== snapshot.node.player) {
+							handleSelectPlayer(snapshot.node.player);
+						}
+					}
+				}}
+			/>
 		{/if}
 	</section>
+
+	{#if lockStudioOpen && snapshot && detail}
+		<NodeLockStudio
+			solutionId={detail.id}
+			{snapshot}
+			{analysis}
+			payoffUnit={detail.payoff_unit}
+			{selectedHand}
+			{selectedComboIndex}
+			{pendingLocks}
+			savedLocks={detail.meta.locks}
+			{spotFingerprint}
+			canUndo={lockUndoStack.length > 0}
+			canRedo={lockRedoStack.length > 0}
+			{lockScope}
+			{selectedLockCells}
+			{exploitReport}
+			{exploitLoading}
+			{exploitError}
+			{viewingExploitGrid}
+			{solvingLocked}
+			onScopeChange={(s) => {
+				lockScope = s;
+			}}
+			onClearSelectedCells={() => {
+				selectedLockCells = [];
+			}}
+			onAddCurrentHandCell={handleAddCurrentHandCell}
+			onStageNodeLock={handleStageNodeLock}
+			onRemovePendingLock={handleRemovePendingLock}
+			onClearAllLocks={handleClearAllLocks}
+			onUndo={handleUndoLock}
+			onRedo={handleRedoLock}
+			onJumpNode={handleSelectNode}
+			onPreviewExploit={(h, nid) => void handlePreviewExploit(h, nid)}
+			onToggleViewExploitGrid={(enabled) => {
+				viewingExploitGrid = enabled;
+				if (enabled) overlay = 'strategy';
+			}}
+			onResolveWithLocks={() => void handleResolveWithLocks()}
+			onOpenInSetupWithLocks={handleOpenInSetupWithLocks}
+			onClose={() => {
+				lockStudioOpen = false;
+				viewingExploitGrid = false;
+			}}
+		/>
+	{/if}
 
 	{#if errorMessage}
 		<section class="fp-panel fp-alert-error" role="alert">
@@ -969,6 +1393,18 @@
 				{viewedPlayer}
 				{selectedHand}
 				payoffUnit={detail.payoff_unit}
+				overrideGrid={gridOverride?.grid ?? null}
+				overrideRangeFreqs={gridOverride?.rangeFreqs ?? null}
+				overrideActions={gridOverride?.actions ?? null}
+				overrideBanner={gridOverride?.banner ?? null}
+				onDismissOverride={gridOverride?.dismissible
+					? () => {
+							viewingExploitGrid = false;
+						}
+					: undefined}
+				lockCellSelectionMode={lockStudioOpen && lockScope === 'cells'}
+				selectedLockCells={selectedLockCellSet}
+				onToggleLockCell={handleToggleLockCell}
 				onSelectHand={handleSelectHand}
 				onSelectOverlay={handleSelectOverlay}
 				onSelectPlayer={handleSelectPlayer}

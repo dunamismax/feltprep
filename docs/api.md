@@ -122,7 +122,7 @@ Builds the tree (no solver arrays) and reports exact geometry and memory. Exampl
 
 ### `POST /api/v1/solves`
 
-Body: `{ "config": SolveConfig, "storage": "f32" | "i16", "report_every": 10 }`. `report_every` (iterations between measured progress points, also the stop-check granularity) defaults to 25 on the flop and 10 otherwise.
+Body: `{ "config": SolveConfig, "storage": "f32" | "i16", "report_every": 10, "parent_solution_id"?: UUID, "title"?: string }`. `report_every` (iterations between measured progress points, also the stop-check granularity) defaults to 25 on the flop and 10 otherwise. Optional `parent_solution_id` (validated as accessible to the caller) links a derived variant (such as a node-locked re-solve) back to its parent solution; optional `title` sets the saved solution title.
 
 Runs the preflight, refuses with `422 memory_budget_exceeded` before allocating anything if the estimate exceeds the budget, otherwise queues the job: `202 Accepted`, `Location: /api/v1/solves/{id}`, body a [job](#job-object). `429 queue_full` when `max_concurrent_solves` are running and `max_queue_len` are waiting.
 
@@ -212,7 +212,7 @@ Requires `Entitled`. Refuses bundled featured examples with `403 featured_read_o
 
 Query: optional `player=0|1` (defaults to the acting player at decision nodes, `0` otherwise). Returns `NodeSnapshot`:
 
-- `node`: geometry, street, board cards, pot, stacks, acting player, lock flag, legal `actions` (with `percent_of_pot`, `short_code`, `amount_to`, `child`), `valid_cards` on chance nodes, or `terminal`.
+- `node`: geometry, canonical `line` (`""` for root), street, board cards, pot, stacks, acting player, lock flag, legal `actions` (with `percent_of_pot`, `short_code`, `amount_to`, `child`), `valid_cards` on chance nodes, or `terminal`.
 - `path`: `BreadcrumbStep[]` from root to `node` (actions and dealt chance cards).
 - `player`: viewed player (`0` = OOP, `1` = IP).
 - `combos`: live `ComboEntry[]` (`index`, `cards`, `weight` = reach).
@@ -232,6 +232,22 @@ Query: optional `player=0|1`. Returns `NodeAnalysisView`:
 ### `GET /api/v1/solutions/{id}/nodes/{node}/runouts`
 
 Query: `player=0|1` (default `0`), plus optional `combo_index=<0..1325>` **or** `combo=<e.g. AhKh>`. Returns `422 invalid_node` if `node` is not a chance node. Returns `RunoutMatrix` with `mean_ev` and 52 `RunoutCardCell` entries (`card`, `live`, `child`, `ev`, `ev_delta`, `action_freqs`). Range-wide runout EVs are weighted strictly by `combo_ev_weights`; combo-filtered runouts mark conflicting cards `live: false`.
+
+### `POST /api/v1/solutions/{id}/exploit`
+
+Requires `Entitled` (zero unauthenticated compute under `hosted` mode, `D-5` / `D-14`) and consumes a `Compute` rate-limit token. Computes an instant exact **Max-Exploit Best Response** against pending node lock(s) without re-solving CFR.
+
+Body: `{ "hero"?: 0 | 1, "locks": [{ "node"?: u32, "line"?: string, "player"?: 0 | 1, "freqs"?: f64[], "strategy"?: f64[] }], "inspect_node"?: u32 }`. When `hero` is omitted, infers the opponent of the first locked node (or the acting player of `inspect_node`).
+
+Returns `ExploitResponse`: `hero`, `payoff_unit`, `metric`, `equilibrium_ev`, `base_ev`, `br_ev`, `exploit_gain`, `exploit_gain_pct_of_pot`, `total_gain_vs_eq`, `total_gain_vs_eq_pct_of_pot`, `locked_nodes`, `top_shifts` (up to 12 highest-impact reached hero decision nodes with `base_freqs`, `br_freqs`, and `max_freq_delta`), `inspected` (full 13×13 `grid` + `base_grid` + per-combo `br_strategy` vs `base_strategy` for `inspect_node` or the top shifted node), and `elapsed_ms`.
+
+### `POST /api/v1/solutions/{id}/lock-fit`
+
+Requires `Entitled` and consumes a `Compute` rate-limit token. Computes a fitted per-combo node-lock strategy hitting `target_freqs` over `combo_indices` (or the entire live range when omitted) under one of four spread modes: `direct`, `proportional` (iterative proportional fitting), `least_ev_loss` (KL-regularized EV-optimal softmax fit), or `least_exploitable` (best-response-guided minimax fit minimizing the opponent's measured Max-Exploit Best Response gain).
+
+Body: `{ "node": u32, "mode": "direct" | "proportional" | "least_ev_loss" | "least_exploitable", "target_freqs": f32[], "combo_indices"?: u32[], "locks"?: LockOverrideInput[] }`.
+
+Returns `LockFitResponse`: `node`, `line`, `player`, `mode`, `target_freqs`, `achieved_freqs`, `range_action_freqs`, `strategy` (action-major `f32[]`), `grid` (169-cell 13×13 strategy preview), `immediate_ev_delta` (weighted strictly by `combo_ev_weights`), `opp_exploit_gain_chips`, and `elapsed_ms`.
 
 ### `GET /api/v1/solutions/{id}/export?format=fpsol|json`
 

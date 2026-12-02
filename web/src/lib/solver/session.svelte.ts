@@ -10,6 +10,8 @@ export interface SetupDraft {
 	config: SolveConfig;
 	storage?: StorageMode;
 	sourceTitle?: string;
+	originSpotFingerprint?: string;
+	parentSolutionId?: string;
 }
 
 class AppSessionStore {

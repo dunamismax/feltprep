@@ -214,6 +214,8 @@ export interface SolveRequest {
 	config: SolveConfig;
 	storage?: StorageMode;
 	report_every?: number;
+	parent_solution_id?: string | null;
+	title?: string | null;
 }
 
 export interface ResumeRequest {
@@ -385,6 +387,7 @@ export type TerminalView =
 
 export interface NodeView {
 	id: number;
+	line?: string;
 	kind: 'decision' | 'chance' | 'terminal';
 	street: Street;
 	board: string[];
@@ -626,4 +629,99 @@ export interface AdminOverviewResponse {
 
 export interface UpdateUserAccessRequest {
 	subscription_status: 'active' | 'trialing' | 'none';
+}
+
+export type LockSpreadMode = 'direct' | 'proportional' | 'least_ev_loss' | 'least_exploitable';
+
+export interface LockOverrideInput {
+	node?: number;
+	line?: string;
+	player?: Player;
+	freqs?: number[];
+	strategy?: number[];
+}
+
+export interface ExploitRequest {
+	hero?: Player;
+	locks: LockOverrideInput[];
+	inspect_node?: number;
+}
+
+export interface ExploitNodeShift {
+	node: number;
+	line: string;
+	street: Street;
+	board: string[];
+	pot: number;
+	player: Player;
+	actions: ActionView[];
+	reach_mass: number;
+	base_freqs: number[];
+	br_freqs: number[];
+	max_freq_delta: number;
+}
+
+export interface ExploitComboEntry {
+	index: number;
+	cards: string;
+	reach: number;
+	base_strategy: number[];
+	br_strategy: number[];
+}
+
+export interface ExploitNodeDetail {
+	node: number;
+	line: string;
+	street: Street;
+	board: string[];
+	pot: number;
+	stacks: [number, number];
+	player: Player;
+	actions: ActionView[];
+	base_freqs: number[];
+	br_freqs: number[];
+	max_freq_delta: number;
+	combos: ExploitComboEntry[];
+	grid: GridCellStrategy[];
+	base_grid: GridCellStrategy[];
+}
+
+export interface ExploitResponse {
+	hero: Player;
+	payoff_unit: PayoffUnit;
+	metric: ConvergenceMetric;
+	equilibrium_ev: number;
+	base_ev: number;
+	br_ev: number;
+	exploit_gain: number;
+	exploit_gain_pct_of_pot: number;
+	total_gain_vs_eq: number;
+	total_gain_vs_eq_pct_of_pot: number;
+	locked_nodes: number[];
+	top_shifts: ExploitNodeShift[];
+	inspected: ExploitNodeDetail | null;
+	elapsed_ms: number;
+}
+
+export interface LockFitRequest {
+	node: number;
+	mode: LockSpreadMode;
+	target_freqs: number[];
+	combo_indices?: number[];
+	locks?: LockOverrideInput[];
+}
+
+export interface LockFitResponse {
+	node: number;
+	line: string;
+	player: Player;
+	mode: LockSpreadMode;
+	target_freqs: number[];
+	achieved_freqs: number[];
+	range_action_freqs: number[];
+	strategy: number[];
+	grid: GridCellStrategy[];
+	immediate_ev_delta: number | null;
+	opp_exploit_gain_chips: number | null;
+	elapsed_ms: number;
 }

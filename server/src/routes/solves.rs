@@ -132,6 +132,10 @@ pub struct SolveRequest {
     pub storage: Option<Storage>,
     #[serde(default)]
     pub report_every: Option<u64>,
+    #[serde(default)]
+    pub parent_solution_id: Option<Uuid>,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 fn accepted(view: JobView) -> Response {
@@ -150,6 +154,18 @@ pub async fn create(
 ) -> ApiResult<Response> {
     let max_it = state.config().max_iterations;
     check_config(&req.config, max_it)?;
+    let custom_title = match req.title {
+        Some(raw) if !raw.trim().is_empty() => Some(crate::store::validate_title(&raw)?),
+        _ => None,
+    };
+    let parent_solution_id = match req.parent_solution_id {
+        Some(pid) => {
+            let viewer = crate::auth::Viewer { user_id: caller.user_id, can_read_unowned: caller.user_id.is_none() };
+            let parent = crate::store::get_accessible(state.db(), &pid.to_string(), viewer).await?;
+            Some(parent.id)
+        }
+        None => None,
+    };
     let report_every =
         check_report_every(req.report_every.unwrap_or_else(|| default_report_every(&req.config)), max_it)?;
     let storage = req.storage.unwrap_or(Storage::F32);
@@ -165,6 +181,8 @@ pub async fn create(
             owner: caller.user_id,
             user_quota_bytes: quota_bytes,
             kind: JobKind::Solve,
+            parent_solution_id,
+            title: custom_title,
             iterations_budget: req.config.max_iterations,
             config: req.config,
             storage,
@@ -404,6 +422,8 @@ pub async fn resume(
             owner: caller.user_id,
             user_quota_bytes: quota_bytes,
             kind: JobKind::Resume { parent: solution_id },
+            parent_solution_id: Some(solution_id),
+            title: None,
             config: cfg,
             storage,
             report_every,

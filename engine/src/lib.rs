@@ -7,6 +7,7 @@ pub mod cfr;
 pub mod checkpoint;
 pub mod config;
 pub mod evaluator;
+pub mod fit;
 pub mod game;
 pub mod games;
 pub mod icm;

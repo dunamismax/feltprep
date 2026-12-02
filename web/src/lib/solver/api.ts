@@ -12,10 +12,14 @@ import type {
 	BillingInterval,
 	CheckoutResponse,
 	ConfigResponse,
+	ExploitRequest,
+	ExploitResponse,
 	FeaturedSolutionsResponse,
 	HealthzResponse,
 	JobEvent,
 	JobView,
+	LockFitRequest,
+	LockFitResponse,
 	NodeAnalysisView,
 	NodeSnapshot,
 	PatchSolutionRequest,
@@ -308,6 +312,32 @@ export function resumeSolution(solutionId: string, req: ResumeRequest = {}): Pro
 		'POST',
 		`/api/v1/solutions/${encodeURIComponent(solutionId)}/resume`,
 		req
+	);
+}
+
+export function postSolutionExploit(
+	idOrSlug: string,
+	req: ExploitRequest,
+	signal?: AbortSignal
+): Promise<ExploitResponse> {
+	return apiSend<ExploitResponse>(
+		'POST',
+		`/api/v1/solutions/${encodeURIComponent(idOrSlug)}/exploit`,
+		req,
+		signal
+	);
+}
+
+export function postSolutionLockFit(
+	idOrSlug: string,
+	req: LockFitRequest,
+	signal?: AbortSignal
+): Promise<LockFitResponse> {
+	return apiSend<LockFitResponse>(
+		'POST',
+		`/api/v1/solutions/${encodeURIComponent(idOrSlug)}/lock-fit`,
+		req,
+		signal
 	);
 }
 

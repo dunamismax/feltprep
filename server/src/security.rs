@@ -167,7 +167,8 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         && (path == "/api/v1/preflight"
             || path == "/api/v1/solves"
             || path == "/api/v1/solutions/import"
-            || (path.starts_with("/api/v1/solutions/") && path.ends_with("/resume")));
+            || (path.starts_with("/api/v1/solutions/")
+                && (path.ends_with("/resume") || path.ends_with("/exploit") || path.ends_with("/lock-fit"))));
     let auth_hit =
         req.method() == Method::GET && (path == "/api/v1/auth/google/start" || path == "/api/v1/auth/google/callback");
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);

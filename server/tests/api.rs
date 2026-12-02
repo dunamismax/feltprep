@@ -1939,3 +1939,139 @@ async fn selfhost_mode_omits_stripe_billing_routes() {
     assert_eq!(app.post("/api/v1/billing/webhook", json!({})).await.status, StatusCode::NOT_FOUND);
     app.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn node_locking_exploit_fit_and_linked_child_solve_end_to_end() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    let parent_id = app.solve_and_wait(river_cfg(300), 100).await;
+
+    // Root node exposes canonical empty line and legal actions.
+    let root = app.get(&format!("/api/v1/solutions/{parent_id}/nodes/0")).await;
+    assert_eq!(root.status, StatusCode::OK, "{}", root.body);
+    assert_eq!(root.body["node"]["line"], "");
+    assert_eq!(root.body["node"]["locked"], false);
+    let na = root.body["node"]["actions"].as_array().unwrap().len();
+    assert_eq!(na, 3); // check, bet:5, allin
+
+    // 1. Range-level frequency fitting: Proportional, Least EV Loss, and Least Exploitable.
+    let target = json!([0.2, 0.5, 0.3]);
+    for mode in ["proportional", "least_ev_loss", "least_exploitable"] {
+        let fit = app
+            .post(
+                &format!("/api/v1/solutions/{parent_id}/lock-fit"),
+                json!({
+                    "node": 0,
+                    "mode": mode,
+                    "target_freqs": target
+                }),
+            )
+            .await;
+        assert_eq!(fit.status, StatusCode::OK, "{mode}: {}", fit.body);
+        assert_eq!(fit.body["node"], 0);
+        assert_eq!(fit.body["mode"], mode);
+        assert_eq!(fit.body["grid"].as_array().unwrap().len(), 169);
+        let achieved = fit.body["achieved_freqs"].as_array().unwrap();
+        assert!((achieved[0].as_f64().unwrap() - 0.2).abs() < 0.02, "{mode}: {achieved:?}");
+        assert!((achieved[1].as_f64().unwrap() - 0.5).abs() < 0.02, "{mode}: {achieved:?}");
+        assert!((achieved[2].as_f64().unwrap() - 0.3).abs() < 0.02, "{mode}: {achieved:?}");
+        if mode == "least_exploitable" {
+            assert!(fit.body["opp_exploit_gain_chips"].is_number());
+        }
+    }
+
+    // 2. Instant Max-Exploit Best Response when OOP is locked to always check at root.
+    let exploit = app
+        .post(
+            &format!("/api/v1/solutions/{parent_id}/exploit"),
+            json!({
+                "locks": [{ "node": 0, "player": 0, "freqs": [1.0, 0.0, 0.0] }]
+            }),
+        )
+        .await;
+    assert_eq!(exploit.status, StatusCode::OK, "{}", exploit.body);
+    assert_eq!(exploit.body["hero"], 1); // auto-inferred opponent of locked player 0
+    assert_eq!(exploit.body["locked_nodes"], json!([0]));
+    assert!(exploit.body["br_ev"].as_f64().unwrap() >= exploit.body["base_ev"].as_f64().unwrap() - 1e-4);
+    assert!(exploit.body["exploit_gain"].as_f64().unwrap() >= -1e-4);
+    assert!(!exploit.body["top_shifts"].as_array().unwrap().is_empty());
+    assert_eq!(exploit.body["inspected"]["grid"].as_array().unwrap().len(), 169);
+
+    // Malformed lock override rejected cleanly with 422.
+    let bad = app
+        .post(
+            &format!("/api/v1/solutions/{parent_id}/exploit"),
+            json!({
+                "locks": [{ "node": 0, "player": 0, "freqs": [0.5, 0.1, 0.0] }]
+            }),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Re-solve with Locks creates a linked child solution (parent_solution_id + has_locks + JSON v2).
+    let mut locked_cfg = river_cfg(200);
+    locked_cfg["locks"] = json!([{ "line": "", "player": 0, "freqs": [1.0, 0.0, 0.0] }]);
+    let r = app
+        .post(
+            "/api/v1/solves",
+            json!({
+                "config": locked_cfg,
+                "report_every": 100,
+                "parent_solution_id": parent_id,
+                "title": "River · Always Check OOP"
+            }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(r.body["parent_solution_id"], parent_id);
+    let job_id = r.body["id"].as_str().unwrap();
+    let events = app.sse(&format!("/api/v1/solves/{job_id}/events"), |_, _| false).await;
+    let (ev_name, ev_body) = events.last().unwrap();
+    assert_eq!(ev_name, "completed", "{events:?}");
+    let child_id = ev_body["result"]["solution_id"].as_str().unwrap();
+
+    let child = app.get(&format!("/api/v1/solutions/{child_id}")).await;
+    assert_eq!(child.status, StatusCode::OK, "{}", child.body);
+    assert_eq!(child.body["title"], "River · Always Check OOP");
+    assert_eq!(child.body["has_locks"], true);
+    assert_eq!(child.body["parent_solution_id"], parent_id);
+    assert_eq!(child.body["meta"]["format_version"], 2);
+    assert_eq!(child.body["meta"]["locks"].as_array().unwrap().len(), 1);
+
+    let child_root = app.get(&format!("/api/v1/solutions/{child_id}/nodes/0")).await;
+    assert_eq!(child_root.body["node"]["locked"], true);
+    let freqs = child_root.body["range_action_freqs"].as_array().unwrap();
+    assert!((freqs[0].as_f64().unwrap() - 1.0).abs() < 1e-4);
+
+    // Exported CLI JSON preserves v2 format and validates cleanly.
+    let (st, _, raw_json) = app.get_bytes(&format!("/api/v1/solutions/{child_id}/export?format=json")).await;
+    assert_eq!(st, StatusCode::OK);
+    let sol = Solution::from_reader(raw_json.as_slice()).expect("exported locked JSON v2 validates");
+    assert_eq!(sol.format_version, 2);
+    assert_eq!(sol.config.locks.len(), 1);
+
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hosted_mode_gates_exploit_and_lock_fit_behind_entitlement() {
+    let Some(app) = spawn_app(Mode::Hosted, |_| {}).await else { return };
+    app.seed_featured().await;
+
+    let ex = app
+        .post(
+            "/api/v1/solutions/turn-srp-qjh2h8c/exploit",
+            json!({ "locks": [{ "node": 0, "player": 0, "freqs": [1.0, 0.0] }] }),
+        )
+        .await;
+    assert_eq!(ex.status, StatusCode::UNAUTHORIZED, "hosted /exploit must reject unauthenticated callers");
+
+    let fit = app
+        .post(
+            "/api/v1/solutions/turn-srp-qjh2h8c/lock-fit",
+            json!({ "node": 0, "mode": "proportional", "target_freqs": [0.5, 0.5] }),
+        )
+        .await;
+    assert_eq!(fit.status, StatusCode::UNAUTHORIZED, "hosted /lock-fit must reject unauthenticated callers");
+
+    app.cleanup().await;
+}

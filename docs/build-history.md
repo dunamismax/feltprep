@@ -14,6 +14,24 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Step archived from BUILD.md on 2026-12-02 (`P3.1`)
+
+- [x] **P3.1 · Studio Range Editor (drag painting, suit-level weights, presets, dead-card awareness)** · Depends on: P2.5
+  - [x] Build a full interactive 13×13 **Range Editor** (studying and surpassing `reference/gtopen/web/js/range_editor.js` and `rangelab.rs`): click-and-drag brush painting with smooth 0–100% weight slider + quick weight buttons (`100%`, `75%`, `50%`, `25%`, `0%`), toggle-to-erase when clicking a cell already at brush weight, and **suit-level combo popover** to set weights on individual combos (e.g. `AhKh` vs `AdKd`) with visual partial-fill indicators.
+  - [x] Live bidirectional sync with PioSOLVER/Equilab text notation (compact canonical serialization), board dead-card graying with accurate live combo counts & `%`, undo/redo stack, Swap OOP↔IP, Clear, and a searchable **Preflop Range Preset Library** (6-max & HU cash at 50/100/200bb + MTT stack depths, cleanly organized by position & pot type).
+  Evidence (2026-12-02): Added compact canonical serializer & suit-level helpers in `web/src/lib/solver/range.ts`, 27-matchup library in `web/src/lib/solver/presets.ts`, and `StudioRangeEditor` + `SuitComboPopover` + `RangePresetLibrary` wired into `/setup` (zero inline styles, pure SVG fill & per-combo suit-split bars, dead-card hatching, unified Undo/Redo). Verified 0 `svelte-check`/ESLint issues, 24/24 Vitest (`range.spec.ts` + `presets.spec.ts`), strict CSP static build, 23/23 Playwright Chromium desktop+phone E2E + 3/3 Firefox/WebKit/WebKit-Phone `range-editor.e2e.ts` (zero axe WCAG 2.2 AA violations), and `6/6` `pnpm e2e:live` against `https://feltprep.com`.
+  Deployed: Live at `https://feltprep.com` (`f004985`, `deploy/smoke.sh https://feltprep.com` ok, `feltprep-api.service` active `8.3M` RSS).
+  CI: green on `7bd785f`.
+
+### Handoff moved from BUILD.md on 2026-12-02
+
+**2026-12-02 · Configured Stripe Test Mode and verified the full billing cycle live on `feltprep.com` (`P2.6`, `D-15`).**
+- **Owner decisions (`Q-6` → `D-15`):** FeltPrep Hosted Pro at $19/month or $180/year, 1 GiB per subscriber, no trial, Test Mode first then Live Mode.
+- **Stripe sandbox:** product `prod_VjnA4Jf71KcRv3` with monthly/annual prices, Customer Portal (plan switching, cancel at period end, annual→monthly at period end), webhook `we_1UiJeAGgEy1iIgxiySfAFIEw` (5 events). Test keys went into root-only `api.env` through a silent stdin-over-SSH script under `with-deploy-lock` (backup `api.env.bak-20261202T200351Z`).
+- **Live verification:** member `graceandfootnotes@gmail.com` went `402` → checkout → `active` → river solve (0.49% pot) saved and reopened → monthly→annual switch → portal cancel → deleted → `canceled` + `402`; 6/6 webhooks accepted.
+- **Fix:** flexible billing mode records portal cancellations as `cancel_at` with `cancel_at_period_end=false`; `billing.rs` now reads both (`scheduled_cancellation`, unit + API tests). `/pricing` shows the approved amounts (E2E-asserted).
+- **Next / waiting on owner:** Live Mode switch (business name, live product/prices/portal/webhook/keys); owner-account solve to close `P2.5`.
+
 ### Handoff moved from BUILD.md on 2026-12-02
 
 **2026-12-02 · Activated live Google OAuth, added `status.dunamismax.com` monitoring (`P2.5`), and built full Stripe billing & `/pricing` (`P2.6`).**

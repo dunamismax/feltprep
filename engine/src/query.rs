@@ -26,6 +26,7 @@ use crate::br::{self, StrategyProfile};
 use crate::cards::{self, Card, NUM_CARDS};
 use crate::config::SolveConfig;
 use crate::evaluator::{eval5, eval7};
+use crate::fit::{self, LockSpreadMode, QUICK_TAU_POT};
 use crate::game::Game;
 use crate::icm;
 use crate::nlhe::NlheGame;
@@ -632,6 +633,9 @@ pub enum TerminalView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeView {
     pub id: u32,
+    /// Canonical `GameTree::resolve_line` path from root (`""` for root).
+    #[serde(default)]
+    pub line: String,
     pub kind: String,
     pub street: Street,
     pub board: Vec<String>,
@@ -712,6 +716,98 @@ pub struct MaxExploitResult {
     pub exploit_gain_pct_of_pot: f32,
     /// Hero's pure best-response strategy at each unlocked hero decision node `(node_id, strategy)`.
     pub strategies: HashMap<u32, Vec<f32>>,
+}
+
+/// Summary of how `hero`'s Max-Exploit Best Response shifts aggregate frequencies at one node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExploitNodeShift {
+    pub node: u32,
+    pub line: String,
+    pub street: Street,
+    pub board: Vec<String>,
+    pub pot: f64,
+    pub player: u8,
+    pub actions: Vec<ActionView>,
+    pub reach_mass: f32,
+    pub base_freqs: Vec<f32>,
+    pub br_freqs: Vec<f32>,
+    pub max_freq_delta: f32,
+}
+
+/// One live combo's base vs Max-Exploit Best Response strategy at an inspected hero node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExploitComboEntry {
+    pub index: u32,
+    pub cards: String,
+    pub reach: f32,
+    pub base_strategy: Vec<f32>,
+    pub br_strategy: Vec<f32>,
+}
+
+/// Full 13×13 and per-combo Max-Exploit Best Response view at a single hero decision node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExploitNodeDetail {
+    pub node: u32,
+    pub line: String,
+    pub street: Street,
+    pub board: Vec<String>,
+    pub pot: f64,
+    pub stacks: [f64; 2],
+    pub player: u8,
+    pub actions: Vec<ActionView>,
+    pub base_freqs: Vec<f32>,
+    pub br_freqs: Vec<f32>,
+    pub max_freq_delta: f32,
+    pub combos: Vec<ExploitComboEntry>,
+    pub grid: Vec<GridCellStrategy>,
+    pub base_grid: Vec<GridCellStrategy>,
+}
+
+/// High-level API-ready Max-Exploit Best Response report against pending node lock(s).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaxExploitReport {
+    pub hero: u8,
+    pub payoff_unit: String,
+    pub metric: String,
+    /// Hero's root EV in the stored (unmodified) solution.
+    pub equilibrium_ev: f32,
+    /// Hero's root EV playing the stored strategy against the overridden opponent.
+    pub base_ev: f32,
+    /// Hero's root EV switching to the exact Max-Exploit Best Response against the overrides.
+    pub br_ev: f32,
+    /// Extra EV from exploiting (`br_ev - base_ev`), in chips / CSTE chips per hand.
+    pub exploit_gain: f32,
+    /// `exploit_gain` as a percentage of the starting pot.
+    pub exploit_gain_pct_of_pot: f32,
+    /// Total EV change vs the original stored equilibrium (`br_ev - equilibrium_ev`).
+    pub total_gain_vs_eq: f32,
+    /// `total_gain_vs_eq` as a percentage of the starting pot.
+    pub total_gain_vs_eq_pct_of_pot: f32,
+    /// Resolved node IDs overridden for this preview.
+    pub locked_nodes: Vec<u32>,
+    /// Highest-impact hero decision nodes where Max-Exploit diverges from the base profile.
+    pub top_shifts: Vec<ExploitNodeShift>,
+    /// Full 13×13 Max-Exploit strategy grid & combos for the requested (or highest-impact) node.
+    pub inspected: Option<ExploitNodeDetail>,
+}
+
+/// Output of range-level frequency fitting (`SolutionView::fit_lock`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockFitResult {
+    pub node: u32,
+    pub line: String,
+    pub player: u8,
+    pub mode: LockSpreadMode,
+    pub target_freqs: Vec<f32>,
+    pub achieved_freqs: Vec<f32>,
+    pub range_action_freqs: Vec<f32>,
+    pub strategy: Vec<f32>,
+    pub grid: Vec<GridCellStrategy>,
+    /// Immediate EV change of this node vs the original strategy (weighted by `combo_ev_weights`),
+    /// `None` if no combos have positive compatible opponent mass.
+    pub immediate_ev_delta: Option<f32>,
+    /// Measured opponent Max-Exploit gain (`br_ev - base_ev`) for `LeastExploitable` fits.
+    pub opp_exploit_gain_chips: Option<f32>,
 }
 
 /// One step along the path from the tree root to a queried node.
@@ -1030,11 +1126,32 @@ impl SolutionView {
         }
     }
 
+    /// Returns the canonical `GameTree::resolve_line` string from root to `id` (`""` for root).
+    pub fn node_line(&self, id: u32) -> Result<String, String> {
+        self.check_node(id)?;
+        let tree = self.game.tree();
+        let mut tokens = Vec::new();
+        for (parent, edge) in self.path_to(id) {
+            match edge {
+                Edge::Action(a) => {
+                    if let NodeKind::Decision { actions, .. } = &tree.node(parent).kind {
+                        tokens.push(actions[a as usize].label.token());
+                    }
+                }
+                Edge::Chance { card, .. } => {
+                    tokens.push(cards::card_to_string(card));
+                }
+            }
+        }
+        Ok(tokens.join(","))
+    }
+
     /// Returns full metadata for node `id`.
     pub fn node(&self, id: u32) -> Result<NodeView, String> {
         self.check_node(id)?;
         let tree = self.game.tree();
         let n = tree.node(id);
+        let line = self.node_line(id)?;
         let board: Vec<String> = self.game.board_at(id).iter().map(|&c| cards::card_to_string(c)).collect();
 
         match &n.kind {
@@ -1055,6 +1172,7 @@ impl SolutionView {
                     .collect();
                 Ok(NodeView {
                     id,
+                    line,
                     kind: "decision".to_string(),
                     street: n.street,
                     board,
@@ -1074,6 +1192,7 @@ impl SolutionView {
                     .collect();
                 Ok(NodeView {
                     id,
+                    line,
                     kind: "chance".to_string(),
                     street: n.street,
                     board,
@@ -1088,6 +1207,7 @@ impl SolutionView {
             }
             NodeKind::Terminal(t) => Ok(NodeView {
                 id,
+                line,
                 kind: "terminal".to_string(),
                 street: n.street,
                 board,
@@ -1937,16 +2057,55 @@ impl SolutionView {
         Ok(RunoutMatrix { chance_node, player, combo_index, mean_ev, cards: cells })
     }
 
-    /// Computes an instant Max-Exploit Best Response for `hero` against this solution's
-    /// strategy profile overlaid with `overrides` (`node_id -> action-major strategy`),
-    /// without re-solving CFR.
-    ///
-    /// Validates every override's node ID, length (`num_actions * live_combos`), and
-    /// probability distribution before walking the tree.
-    pub fn max_exploit(&self, hero: u8, overrides: &[(u32, Vec<f32>)]) -> Result<MaxExploitResult, String> {
-        self.check_player(hero)?;
+    /// Builds a 169-cell 13×13 aggregated strategy matrix for `player` at `id`.
+    fn build_strategy_grid(
+        &self,
+        id: u32,
+        player: u8,
+        reach: &[f32],
+        strategy_slice: Option<&[f32]>,
+        num_actions: usize,
+    ) -> Vec<GridCellStrategy> {
+        let live = self.game.live_combos(id, player);
+        let n_combos = live.len();
+        let mut cell_slots: Vec<Vec<usize>> = vec![Vec::new(); 169];
+        for (slot, &(a, b)) in live.iter().enumerate() {
+            cell_slots[grid_cell_index(a, b)].push(slot);
+        }
+
+        let mut grid = Vec::with_capacity(169);
+        for row in 0..13u8 {
+            for col in 0..13u8 {
+                let slots = &cell_slots[row as usize * 13 + col as usize];
+                let cell_reach: f64 = slots.iter().map(|&s| reach[s] as f64).sum();
+                let action_freqs = match strategy_slice {
+                    Some(strat) if cell_reach > 0.0 => Some(
+                        (0..num_actions)
+                            .map(|a| {
+                                let sum: f64 =
+                                    slots.iter().map(|&s| reach[s] as f64 * strat[a * n_combos + s] as f64).sum();
+                                (sum / cell_reach) as f32
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                };
+                grid.push(GridCellStrategy {
+                    row,
+                    col,
+                    label: grid_cell_label(row, col),
+                    combo_count: slots.len(),
+                    reach: cell_reach as f32,
+                    action_freqs,
+                });
+            }
+        }
+        grid
+    }
+
+    fn validate_overrides<'a>(&self, overrides: &'a [(u32, Vec<f32>)]) -> Result<HashMap<u32, &'a [f32]>, String> {
         let tree = self.game.tree();
-        let mut override_map: HashMap<u32, &[f32]> = HashMap::with_capacity(overrides.len());
+        let mut override_map: HashMap<u32, &'a [f32]> = HashMap::with_capacity(overrides.len());
 
         for (node, strat) in overrides {
             self.check_node(*node)?;
@@ -1977,6 +2136,82 @@ impl SolutionView {
             }
             override_map.insert(*node, strat.as_slice());
         }
+        Ok(override_map)
+    }
+
+    fn reach_with_overrides(
+        &self,
+        id: u32,
+        player: u8,
+        with_chance_weight: bool,
+        overrides: &HashMap<u32, &[f32]>,
+    ) -> Result<Vec<f32>, String> {
+        self.check_node(id)?;
+        self.check_player(player)?;
+        let mut cur = self.game.root_weights(player).to_vec();
+        for (n, edge) in self.path_to(id) {
+            match edge {
+                Edge::Action(a) => {
+                    let NodeKind::Decision { player: mover, .. } = &self.game.tree().node(n).kind else {
+                        continue;
+                    };
+                    if *mover != player {
+                        continue;
+                    }
+                    let strategy: &[f32] = if let Some(ov) = overrides.get(&n) {
+                        ov
+                    } else if let Some(&i) = self.by_node.get(&n) {
+                        &self.sol.nodes[i].strategy
+                    } else {
+                        continue;
+                    };
+                    let width = cur.len();
+                    let base = a as usize * width;
+                    for (slot, w) in cur.iter_mut().enumerate() {
+                        *w *= strategy[base + slot];
+                    }
+                }
+                Edge::Chance { outcome: k, .. } => {
+                    let edge = self.game.chance_outcome(n, k as usize);
+                    let map = edge.parent_of_child[player as usize];
+                    let weight = if with_chance_weight { edge.weight } else { 1.0 };
+                    cur = map.iter().map(|&p| cur[p as usize] * weight).collect();
+                }
+            }
+        }
+        Ok(cur)
+    }
+
+    fn action_views_for(&self, id: u32) -> Vec<ActionView> {
+        let tree = self.game.tree();
+        match &tree.node(id).kind {
+            NodeKind::Decision { player, actions } => actions
+                .iter()
+                .map(|a| ActionView {
+                    label: action_kind_str(a.label).to_string(),
+                    text: action_label_text(a.label),
+                    short_code: action_short_code(tree, id, *player, actions, a),
+                    amount_to: match a.label {
+                        ActionLabel::Bet(x) | ActionLabel::Raise(x) => Some(x),
+                        _ => None,
+                    },
+                    percent_of_pot: action_percent(tree, id, *player, actions, a),
+                    child: a.child,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Computes an instant Max-Exploit Best Response for `hero` against this solution's
+    /// strategy profile overlaid with `overrides` (`node_id -> action-major strategy`),
+    /// without re-solving CFR.
+    ///
+    /// Validates every override's node ID, length (`num_actions * live_combos`), and
+    /// probability distribution before walking the tree.
+    pub fn max_exploit(&self, hero: u8, overrides: &[(u32, Vec<f32>)]) -> Result<MaxExploitResult, String> {
+        self.check_player(hero)?;
+        let override_map = self.validate_overrides(overrides)?;
 
         let profile = FileProfile { nodes: &self.sol.nodes, by_node: &self.by_node, overrides: Some(&override_map) };
         let base_ev = br::expected_value(&self.game, hero, &profile);
@@ -1993,6 +2228,551 @@ impl SolutionView {
             exploit_gain_pct_of_pot,
             strategies: policy_vec.into_iter().collect(),
         })
+    }
+
+    /// Computes a full API-ready Max-Exploit Best Response report for `hero` against
+    /// pending node overrides: root EV deltas, highest-impact shifted hero decision nodes,
+    /// and a full 13×13 BR grid + per-combo breakdown for `inspect_node` (or the
+    /// highest-impact hero node if `inspect_node` is `None`).
+    pub fn max_exploit_report(
+        &self,
+        hero: u8,
+        overrides: &[(u32, Vec<f32>)],
+        inspect_node: Option<u32>,
+    ) -> Result<MaxExploitReport, String> {
+        self.check_player(hero)?;
+        if let Some(nid) = inspect_node {
+            self.check_node(nid)?;
+            match &self.game.tree().node(nid).kind {
+                NodeKind::Decision { player, .. } if *player == hero => {}
+                NodeKind::Decision { player, .. } => {
+                    return Err(format!(
+                        "inspect_node {nid} is acted on by player {player}, not exploiting hero {hero}"
+                    ));
+                }
+                _ => return Err(format!("inspect_node {nid} is not a decision node")),
+            }
+        }
+
+        let res = self.max_exploit(hero, overrides)?;
+        let override_map = self.validate_overrides(overrides)?;
+        let opp = 1 - hero;
+
+        // Walk reached subtrees top-down tracking hero (base & BR) and opponent reaches so
+        // unreachable opponent branches (e.g., after locking Villain to 0% bet) are excluded.
+        struct ShiftRow {
+            node: u32,
+            reach_mass: f32,
+            opp_mass: f32,
+            base_freqs: Vec<f32>,
+            br_freqs: Vec<f32>,
+            max_freq_delta: f32,
+        }
+        let mut shifts: Vec<ShiftRow> = Vec::new();
+        let mut br_reaches: HashMap<u32, Vec<f32>> = HashMap::new();
+
+        #[allow(clippy::too_many_arguments)]
+        fn walk_shifts(
+            view: &SolutionView,
+            node: u32,
+            hero: u8,
+            opp: u8,
+            hero_reach_base: &[f32],
+            hero_reach_br: &[f32],
+            opp_reach: &[f32],
+            overrides: &HashMap<u32, &[f32]>,
+            br_strats: &HashMap<u32, Vec<f32>>,
+            out: &mut Vec<ShiftRow>,
+            br_reaches: &mut HashMap<u32, Vec<f32>>,
+        ) {
+            let opp_mass: f64 = opp_reach.iter().map(|&r| r as f64).sum();
+            let base_mass: f64 = hero_reach_base.iter().map(|&r| r as f64).sum();
+            let br_mass: f64 = hero_reach_br.iter().map(|&r| r as f64).sum();
+            if opp_mass <= 1e-9 || (base_mass <= 1e-9 && br_mass <= 1e-9) {
+                return;
+            }
+            let tree = view.game.tree();
+            match &tree.node(node).kind {
+                NodeKind::Terminal(_) => {}
+                NodeKind::Chance { child_for_card, .. } => {
+                    let mut outcome_idx = 0usize;
+                    for &child in child_for_card.iter() {
+                        if child == NO_CHILD {
+                            continue;
+                        }
+                        let edge = view.game.chance_outcome(node, outcome_idx);
+                        outcome_idx += 1;
+                        let ch_base: Vec<f32> =
+                            edge.parent_of_child[hero as usize].iter().map(|&p| hero_reach_base[p as usize]).collect();
+                        let ch_br: Vec<f32> =
+                            edge.parent_of_child[hero as usize].iter().map(|&p| hero_reach_br[p as usize]).collect();
+                        let ch_opp: Vec<f32> = edge.parent_of_child[opp as usize]
+                            .iter()
+                            .map(|&p| opp_reach[p as usize] * edge.weight)
+                            .collect();
+                        walk_shifts(
+                            view, child, hero, opp, &ch_base, &ch_br, &ch_opp, overrides, br_strats, out, br_reaches,
+                        );
+                    }
+                }
+                NodeKind::Decision { player, actions } => {
+                    let na = actions.len();
+                    let base_strat: &[f32] = if let Some(ov) = overrides.get(&node) {
+                        ov
+                    } else if let Some(&i) = view.by_node.get(&node) {
+                        &view.sol.nodes[i].strategy
+                    } else {
+                        return;
+                    };
+                    if *player == hero {
+                        let nh = hero_reach_base.len();
+                        let br_strat = br_strats.get(&node).map(Vec::as_slice).unwrap_or(base_strat);
+                        let eff_reach = if base_mass > 1e-9 { hero_reach_base } else { hero_reach_br };
+                        let eff_mass = if base_mass > 1e-9 { base_mass } else { br_mass };
+                        let base_freqs = fit::aggregate_freqs(base_strat, na, nh, eff_reach);
+                        let br_freqs = fit::aggregate_freqs(br_strat, na, nh, eff_reach);
+                        let max_freq_delta =
+                            base_freqs.iter().zip(&br_freqs).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                        br_reaches.insert(node, eff_reach.to_vec());
+                        out.push(ShiftRow {
+                            node,
+                            reach_mass: eff_mass as f32,
+                            opp_mass: opp_mass as f32,
+                            base_freqs,
+                            br_freqs,
+                            max_freq_delta,
+                        });
+                        for (a, act) in actions.iter().enumerate() {
+                            let base_off = a * nh;
+                            let next_base: Vec<f32> =
+                                (0..nh).map(|i| hero_reach_base[i] * base_strat[base_off + i]).collect();
+                            let next_br: Vec<f32> =
+                                (0..nh).map(|i| hero_reach_br[i] * br_strat[base_off + i]).collect();
+                            walk_shifts(
+                                view, act.child, hero, opp, &next_base, &next_br, opp_reach, overrides, br_strats, out,
+                                br_reaches,
+                            );
+                        }
+                    } else {
+                        let no = opp_reach.len();
+                        for (a, act) in actions.iter().enumerate() {
+                            let base_off = a * no;
+                            let next_opp: Vec<f32> = (0..no).map(|i| opp_reach[i] * base_strat[base_off + i]).collect();
+                            walk_shifts(
+                                view,
+                                act.child,
+                                hero,
+                                opp,
+                                hero_reach_base,
+                                hero_reach_br,
+                                &next_opp,
+                                overrides,
+                                br_strats,
+                                out,
+                                br_reaches,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let root_hero = self.game.root_weights(hero);
+        let root_opp = self.game.root_weights(opp);
+        walk_shifts(
+            self,
+            self.game.root(),
+            hero,
+            opp,
+            root_hero,
+            root_hero,
+            root_opp,
+            &override_map,
+            &res.strategies,
+            &mut shifts,
+            &mut br_reaches,
+        );
+
+        shifts.sort_by(|a, b| {
+            let score_a = (a.reach_mass as f64) * (a.opp_mass as f64).min(1000.0) * (a.max_freq_delta as f64);
+            let score_b = (b.reach_mass as f64) * (b.opp_mass as f64).min(1000.0) * (b.max_freq_delta as f64);
+            score_b
+                .total_cmp(&score_a)
+                .then_with(|| b.max_freq_delta.total_cmp(&a.max_freq_delta))
+                .then_with(|| a.node.cmp(&b.node))
+        });
+
+        let top_shifts: Vec<ExploitNodeShift> = shifts
+            .iter()
+            .take(12)
+            .map(|row| {
+                let n = self.game.tree().node(row.node);
+                ExploitNodeShift {
+                    node: row.node,
+                    line: self.node_line(row.node).unwrap_or_default(),
+                    street: n.street,
+                    board: self.game.board_at(row.node).iter().map(|&c| cards::card_to_string(c)).collect(),
+                    pot: n.pot,
+                    player: hero,
+                    actions: self.action_views_for(row.node),
+                    reach_mass: row.reach_mass,
+                    base_freqs: row.base_freqs.clone(),
+                    br_freqs: row.br_freqs.clone(),
+                    max_freq_delta: row.max_freq_delta,
+                }
+            })
+            .collect();
+
+        let target_inspect = inspect_node.or_else(|| top_shifts.first().map(|s| s.node));
+        let inspected = match target_inspect {
+            Some(nid) => {
+                let n = self.game.tree().node(nid);
+                let actions = self.action_views_for(nid);
+                let na = actions.len();
+                let live = self.game.live_combos(nid, hero);
+                let indices = self.game.combo_indices(nid, hero);
+                let nh = live.len();
+                let reach = br_reaches.remove(&nid).unwrap_or_else(|| {
+                    self.reach_with_overrides(nid, hero, false, &override_map).unwrap_or_else(|_| vec![0.0; nh])
+                });
+                let base_strat: &[f32] = if let Some(ov) = override_map.get(&nid) { ov } else { self.strategy(nid)? };
+                let br_strat = res.strategies.get(&nid).map(Vec::as_slice).unwrap_or(base_strat);
+                let base_freqs = fit::aggregate_freqs(base_strat, na, nh, &reach);
+                let br_freqs = fit::aggregate_freqs(br_strat, na, nh, &reach);
+                let max_freq_delta =
+                    base_freqs.iter().zip(&br_freqs).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                let combos: Vec<ExploitComboEntry> = (0..nh)
+                    .map(|i| {
+                        let (a, b) = live[i];
+                        ExploitComboEntry {
+                            index: indices[i],
+                            cards: format!("{}{}", cards::card_to_string(a), cards::card_to_string(b)),
+                            reach: reach[i],
+                            base_strategy: (0..na).map(|act| base_strat[act * nh + i]).collect(),
+                            br_strategy: (0..na).map(|act| br_strat[act * nh + i]).collect(),
+                        }
+                    })
+                    .collect();
+                let grid = self.build_strategy_grid(nid, hero, &reach, Some(br_strat), na);
+                let base_grid = self.build_strategy_grid(nid, hero, &reach, Some(base_strat), na);
+
+                Some(ExploitNodeDetail {
+                    node: nid,
+                    line: self.node_line(nid)?,
+                    street: n.street,
+                    board: self.game.board_at(nid).iter().map(|&c| cards::card_to_string(c)).collect(),
+                    pot: n.pot,
+                    stacks: n.stacks,
+                    player: hero,
+                    actions,
+                    base_freqs,
+                    br_freqs,
+                    max_freq_delta,
+                    combos,
+                    grid,
+                    base_grid,
+                })
+            }
+            None => None,
+        };
+
+        let equilibrium_ev = self.sol.meta.root_evs.zero_sum[hero as usize];
+        let total_gain_vs_eq = res.br_ev - equilibrium_ev;
+        let total_gain_vs_eq_pct_of_pot = 100.0 * total_gain_vs_eq / self.game.root_pot();
+        let metric = if self.sol.config.tournament.is_some() { "nashconv" } else { "exploitability" };
+        let mut locked_nodes: Vec<u32> = override_map.keys().copied().collect();
+        locked_nodes.sort_unstable();
+
+        Ok(MaxExploitReport {
+            hero,
+            payoff_unit: res.payoff_unit,
+            metric: metric.to_string(),
+            equilibrium_ev,
+            base_ev: res.base_ev,
+            br_ev: res.br_ev,
+            exploit_gain: res.exploit_gain,
+            exploit_gain_pct_of_pot: res.exploit_gain_pct_of_pot,
+            total_gain_vs_eq,
+            total_gain_vs_eq_pct_of_pot,
+            locked_nodes,
+            top_shifts,
+            inspected,
+        })
+    }
+
+    /// Computes a fitted locked strategy at decision node `node` hitting `target_freqs`
+    /// over `combo_indices` (or the entire live range when `None`) under `mode`:
+    /// `Direct`, `Proportional`, `LeastEvLoss`, or `LeastExploitable`.
+    pub fn fit_lock(
+        &self,
+        node: u32,
+        mode: LockSpreadMode,
+        target_freqs: &[f32],
+        combo_indices: Option<&[u32]>,
+        existing_overrides: &[(u32, Vec<f32>)],
+    ) -> Result<LockFitResult, String> {
+        self.check_node(node)?;
+        let (player, actions_len, pot) = match &self.game.tree().node(node).kind {
+            NodeKind::Decision { player, actions } => (*player, actions.len(), self.game.tree().node(node).pot),
+            _ => return Err(format!("node {node} is not a decision node; only decision nodes can be locked")),
+        };
+        let target = fit::normalize_target(target_freqs, actions_len)?;
+        let live_indices = self.game.combo_indices(node, player);
+        let nh = live_indices.len();
+
+        let selected_slots: Vec<usize> = match combo_indices {
+            None => (0..nh).collect(),
+            Some(wanted) => {
+                if wanted.is_empty() {
+                    return Err("combo_indices must select at least one live combo".to_string());
+                }
+                let mut slots = Vec::with_capacity(wanted.len());
+                for &idx in wanted {
+                    if let Some(slot) = live_indices.iter().position(|&ci| ci == idx) {
+                        slots.push(slot);
+                    }
+                }
+                slots.sort_unstable();
+                slots.dedup();
+                if slots.is_empty() {
+                    return Err("none of the selected combo_indices are live at this node".to_string());
+                }
+                slots
+            }
+        };
+
+        let other_vec: Vec<(u32, Vec<f32>)> = existing_overrides.iter().filter(|(n, _)| *n != node).cloned().collect();
+        let other_map = self.validate_overrides(&other_vec)?;
+
+        let base_strat = self.strategy(node)?;
+        let hero_reach = self.reach_with_overrides(node, player, false, &other_map)?;
+        let opp = 1 - player;
+        let opp_reach = self.reach_with_overrides(node, opp, true, &other_map)?;
+        let compat_mass = self.game.compatible_mass(node, player, &opp_reach);
+
+        // Helper: compute hero's per-action EVs at `node` against any StrategyProfile.
+        let compute_action_evs = |profile: &dyn StrategyProfile, cur_opp_reach: &[f32], cur_mass: &[f32]| -> Vec<f64> {
+            let NodeKind::Decision { actions, .. } = &self.game.tree().node(node).kind else { unreachable!() };
+            let mut raw = vec![0.0f32; actions_len * nh];
+            for (a, act) in actions.iter().enumerate() {
+                let slice = &mut raw[a * nh..(a + 1) * nh];
+                br::subtree_values(&self.game, act.child, player, &DynProfile(profile), cur_opp_reach, false, slice);
+            }
+            let mut evs = vec![f64::NAN; actions_len * nh];
+            for a in 0..actions_len {
+                for i in 0..nh {
+                    if cur_mass[i] > 0.0 {
+                        evs[a * nh + i] = (raw[a * nh + i] / cur_mass[i]) as f64;
+                    }
+                }
+            }
+            evs
+        };
+
+        let base_profile = FileProfile { nodes: &self.sol.nodes, by_node: &self.by_node, overrides: Some(&other_map) };
+        let base_evs = compute_action_evs(&base_profile, &opp_reach, &compat_mass);
+        let valid_f64: Vec<f64> = compat_mass.iter().map(|&m| m as f64).collect();
+        let tau = (QUICK_TAU_POT * pot).max(1e-6);
+
+        let (strategy, opp_exploit_gain_chips) = match mode {
+            LockSpreadMode::Direct | LockSpreadMode::Proportional | LockSpreadMode::LeastEvLoss => {
+                let fitted = fit::apply_subset_fit(
+                    base_strat,
+                    &base_evs,
+                    &valid_f64,
+                    &hero_reach,
+                    &target,
+                    &selected_slots,
+                    mode,
+                    tau,
+                    actions_len,
+                    nh,
+                );
+                (fitted, None)
+            }
+            LockSpreadMode::LeastExploitable => {
+                let eval_opp_br = |cand: &[f32]| -> (f32, f32, Vec<(u32, Vec<f32>)>) {
+                    let mut ov = other_map.clone();
+                    ov.insert(node, cand);
+                    let prof = FileProfile { nodes: &self.sol.nodes, by_node: &self.by_node, overrides: Some(&ov) };
+                    let b_ev = br::expected_value(&self.game, opp, &prof);
+                    let (br_ev, policy) = br::best_response_policy(&self.game, opp, &prof);
+                    (br_ev, br_ev - b_ev, policy)
+                };
+                let score_of = |br_ev: f32, gain: f32| -> f32 {
+                    if self.game.zero_sum() {
+                        br_ev
+                    } else {
+                        gain
+                    }
+                };
+
+                let mut best_sigma = fit::apply_subset_fit(
+                    base_strat,
+                    &base_evs,
+                    &valid_f64,
+                    &hero_reach,
+                    &target,
+                    &selected_slots,
+                    LockSpreadMode::LeastEvLoss,
+                    tau,
+                    actions_len,
+                    nh,
+                );
+                let (mut best_br_ev, mut best_gain, mut last_policy) = eval_opp_br(&best_sigma);
+                let mut best_score = score_of(best_br_ev, best_gain);
+
+                // Initialize averaged opponent response map with base strategies + other overrides.
+                let mut opp_avg: HashMap<u32, Vec<f32>> = HashMap::new();
+                for (nid, _) in &last_policy {
+                    let init_s: Vec<f32> = if let Some(ov) = other_map.get(nid) {
+                        ov.to_vec()
+                    } else if let Some(&i) = self.by_node.get(nid) {
+                        self.sol.nodes[i].strategy.clone()
+                    } else {
+                        continue;
+                    };
+                    opp_avg.insert(*nid, init_s);
+                }
+
+                let steps = if self.game.tree().len() <= 4_000 {
+                    8
+                } else if self.game.tree().len() <= 30_000 {
+                    5
+                } else {
+                    3
+                };
+
+                for step in 1..=steps {
+                    let w = 2.0f32 / (step as f32 + 2.0);
+                    for (nid, br_s) in &last_policy {
+                        if let Some(avg_s) = opp_avg.get_mut(nid) {
+                            for (a, &b) in avg_s.iter_mut().zip(br_s) {
+                                *a = (1.0 - w) * *a + w * b;
+                            }
+                        } else {
+                            opp_avg.insert(*nid, br_s.clone());
+                        }
+                    }
+
+                    // Build profile where opponent plays `opp_avg` and hero plays base + other overrides.
+                    let mut mixed_map: HashMap<u32, &[f32]> = other_map.clone();
+                    for (nid, s) in &opp_avg {
+                        mixed_map.insert(*nid, s.as_slice());
+                    }
+                    let mixed_opp_reach = self.reach_with_overrides(node, opp, true, &mixed_map)?;
+                    let mixed_mass = self.game.compatible_mass(node, player, &mixed_opp_reach);
+                    let mixed_profile =
+                        FileProfile { nodes: &self.sol.nodes, by_node: &self.by_node, overrides: Some(&mixed_map) };
+                    let mixed_evs = compute_action_evs(&mixed_profile, &mixed_opp_reach, &mixed_mass);
+                    let mixed_valid: Vec<f64> = mixed_mass.iter().map(|&m| m as f64).collect();
+
+                    let cand = fit::apply_subset_fit(
+                        &best_sigma,
+                        &mixed_evs,
+                        &mixed_valid,
+                        &hero_reach,
+                        &target,
+                        &selected_slots,
+                        LockSpreadMode::LeastEvLoss,
+                        tau * 2.0,
+                        actions_len,
+                        nh,
+                    );
+                    let (c_br, c_gain, c_pol) = eval_opp_br(&cand);
+                    let c_score = score_of(c_br, c_gain);
+
+                    // Also test the convex midpoint blend (preserves the linear target constraint!).
+                    let mut mid = vec![0.0f32; actions_len * nh];
+                    for idx in 0..mid.len() {
+                        mid[idx] = 0.5 * best_sigma[idx] + 0.5 * cand[idx];
+                    }
+                    let (m_br, m_gain, m_pol) = eval_opp_br(&mid);
+                    let m_score = score_of(m_br, m_gain);
+
+                    if m_score < best_score && m_score <= c_score {
+                        best_sigma = mid;
+                        best_br_ev = m_br;
+                        best_gain = m_gain;
+                        best_score = m_score;
+                        last_policy = m_pol;
+                    } else if c_score < best_score {
+                        best_sigma = cand;
+                        best_br_ev = c_br;
+                        best_gain = c_gain;
+                        best_score = c_score;
+                        last_policy = c_pol;
+                    } else {
+                        last_policy = c_pol;
+                    }
+                }
+                let _ = best_br_ev;
+                (best_sigma, Some(best_gain))
+            }
+        };
+
+        // Compute immediate EV delta weighted strictly by `combo_ev_weights` (`hero_reach * compat_mass`).
+        let mut ev_num = 0.0f64;
+        let mut ev_den = 0.0f64;
+        for i in 0..nh {
+            let w = (hero_reach[i] as f64) * (compat_mass[i] as f64);
+            if w <= 0.0 {
+                continue;
+            }
+            let mut old_ev = 0.0f64;
+            let mut new_ev = 0.0f64;
+            let mut ok = true;
+            for a in 0..actions_len {
+                let aev = base_evs[a * nh + i];
+                if !aev.is_finite() {
+                    ok = false;
+                    break;
+                }
+                old_ev += base_strat[a * nh + i] as f64 * aev;
+                new_ev += strategy[a * nh + i] as f64 * aev;
+            }
+            if ok {
+                ev_num += w * (new_ev - old_ev);
+                ev_den += w;
+            }
+        }
+        let immediate_ev_delta = (ev_den > 0.0).then_some((ev_num / ev_den) as f32);
+
+        // Achieved aggregate over selected subset + full range aggregate + 13x13 grid.
+        let k = selected_slots.len();
+        let mut sub_sigma = vec![0.0f32; actions_len * k];
+        let mut sub_reach = vec![0.0f32; k];
+        for (j, &slot) in selected_slots.iter().enumerate() {
+            sub_reach[j] = hero_reach[slot];
+            for a in 0..actions_len {
+                sub_sigma[a * k + j] = strategy[a * nh + slot];
+            }
+        }
+        let achieved_freqs = fit::aggregate_freqs(&sub_sigma, actions_len, k, &sub_reach);
+        let range_action_freqs = fit::aggregate_freqs(&strategy, actions_len, nh, &hero_reach);
+        let grid = self.build_strategy_grid(node, player, &hero_reach, Some(&strategy), actions_len);
+
+        Ok(LockFitResult {
+            node,
+            line: self.node_line(node)?,
+            player,
+            mode,
+            target_freqs: target,
+            achieved_freqs,
+            range_action_freqs,
+            strategy,
+            grid,
+            immediate_ev_delta,
+            opp_exploit_gain_chips,
+        })
+    }
+}
+
+struct DynProfile<'a>(&'a dyn StrategyProfile);
+
+impl StrategyProfile for DynProfile<'_> {
+    fn strategy_into(&self, node: u32, out: &mut [f32]) {
+        self.0.strategy_into(node, out);
     }
 }
 
@@ -2311,5 +3091,104 @@ mod tests {
         let river_snap = tview.node_snapshot(river_child, None).unwrap();
         assert!(river_snap.path.iter().any(|s| s.kind == "chance" && s.card.is_some()));
         assert!(tview.estimated_memory_bytes() > 4096);
+    }
+
+    #[test]
+    fn node_line_round_trips_through_resolve_line_across_streets() {
+        let cfg = turn_cfg();
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(20, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.01)).unwrap();
+
+        assert_eq!(view.node_line(0).unwrap(), "");
+        assert_eq!(view.node(0).unwrap().line, "");
+        for id in 0..view.node_count() {
+            let line = view.node_line(id).unwrap();
+            let resolved = view.tree().resolve_line(&line).expect("node_line resolves back");
+            assert_eq!(resolved, id, "line {line:?} resolved to {resolved}, expected {id}");
+        }
+    }
+
+    #[test]
+    fn max_exploit_report_and_fit_lock_modes_work_end_to_end() {
+        let cfg = river_cfg();
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(2_000, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.01)).unwrap();
+
+        // Lock OOP to pure value (KK bets, A4s/A5s checks): IP BR must drop call freq and gain EV.
+        let combos = view.game().live_combos(0, 0);
+        let n = combos.len();
+        let mut pure_value = vec![0.0f32; 2 * n];
+        for (i, &(a, b)) in combos.iter().enumerate() {
+            let is_kk = cards::rank(a) == cards::rank(b) && cards::rank(a) == 11;
+            pure_value[i] = if is_kk { 0.0 } else { 1.0 };
+            pure_value[n + i] = if is_kk { 1.0 } else { 0.0 };
+        }
+        let report = view.max_exploit_report(1, &[(0, pure_value)], None).unwrap();
+        assert_eq!(report.hero, 1);
+        assert!(report.exploit_gain > 0.05, "IP must gain from exploiting pure-value OOP: {}", report.exploit_gain);
+        assert!(report.br_ev > report.equilibrium_ev + 0.05);
+        assert!(!report.top_shifts.is_empty());
+        let facing_bet = view.tree().resolve_line("allin").unwrap();
+        let bet_shift = report.top_shifts.iter().find(|s| s.node == facing_bet).expect("facing bet in top_shifts");
+        assert!(bet_shift.br_freqs[1] < 0.05, "IP BR must fold bluffcatchers vs pure value: {:?}", bet_shift.br_freqs);
+        let detail =
+            view.max_exploit_report(1, &[(0, vec![1.0; n].into_iter().chain(vec![0.0; n]).collect())], None).unwrap();
+        assert!(detail.inspected.is_some());
+        assert_eq!(detail.inspected.as_ref().unwrap().grid.len(), 169);
+
+        // Test all 4 fit_lock spread modes on the turn spot (more combos & rich EV structure).
+        let tcfg = turn_cfg();
+        let mut tsolver = Solver::new(NlheGame::new(&tcfg).unwrap());
+        tsolver.run(150, &DcfrParams::default(), 0, |_, _, _| {});
+        let tview = SolutionView::new(Solution::from_solver(&tsolver, 0.02)).unwrap();
+        let target = [0.4f32, 0.6f32]; // 40% check, 60% bet
+
+        for mode in [
+            LockSpreadMode::Direct,
+            LockSpreadMode::Proportional,
+            LockSpreadMode::LeastEvLoss,
+            LockSpreadMode::LeastExploitable,
+        ] {
+            let fit = tview.fit_lock(0, mode, &target, None, &[]).unwrap();
+            assert_eq!(fit.grid.len(), 169);
+            assert!(
+                (fit.achieved_freqs[0] - 0.4).abs() < 1e-2 && (fit.achieved_freqs[1] - 0.6).abs() < 1e-2,
+                "{mode:?} missed target: {:?}",
+                fit.achieved_freqs
+            );
+            // Verify every combo column sums to 1.0 within LOCK_TOL.
+            let nc = tview.combo_count(0, 0).unwrap();
+            for i in 0..nc {
+                let s = fit.strategy[i] + fit.strategy[nc + i];
+                assert!((s - 1.0).abs() < 1e-4, "{mode:?} combo {i} sum {s}");
+            }
+        }
+
+        // Verify LeastExploitable achieves opponent BR EV <= LeastEvLoss.
+        let ev_fit = tview.fit_lock(0, LockSpreadMode::LeastEvLoss, &target, None, &[]).unwrap();
+        let le_fit = tview.fit_lock(0, LockSpreadMode::LeastExploitable, &target, None, &[]).unwrap();
+        let ev_br = tview.max_exploit(1, &[(0, ev_fit.strategy)]).unwrap();
+        let le_br = tview.max_exploit(1, &[(0, le_fit.strategy)]).unwrap();
+        assert!(
+            le_br.br_ev <= ev_br.br_ev + 1e-5,
+            "LeastExploitable BR EV ({}) should be <= LeastEvLoss BR EV ({})",
+            le_br.br_ev,
+            ev_br.br_ev
+        );
+
+        // Verify subset selection leaves unselected combos untouched.
+        let indices = tview.game().combo_indices(0, 0);
+        let subset = &indices[..2];
+        let base = tview.strategy(0).unwrap();
+        let sub_fit = tview.fit_lock(0, LockSpreadMode::Direct, &[0.0, 1.0], Some(subset), &[]).unwrap();
+        let nc = indices.len();
+        assert!((sub_fit.strategy[nc] - 1.0).abs() < 1e-6);
+        assert!((sub_fit.strategy[nc + 1] - 1.0).abs() < 1e-6);
+        for i in 2..nc {
+            assert_eq!(sub_fit.strategy[i], base[i], "unselected combo {i} action 0 mutated");
+            assert_eq!(sub_fit.strategy[nc + i], base[nc + i], "unselected combo {i} action 1 mutated");
+        }
     }
 }

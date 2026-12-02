@@ -54,6 +54,8 @@ pub fn router(state: AppState) -> Router {
             get(routes::solutions::get).patch(routes::solutions::patch).delete(routes::solutions::delete),
         )
         .route("/api/v1/solutions/{id}/resume", post(routes::solves::resume))
+        .route("/api/v1/solutions/{id}/exploit", post(routes::solutions::exploit))
+        .route("/api/v1/solutions/{id}/lock-fit", post(routes::solutions::lock_fit))
         .route("/api/v1/solutions/{id}/export", get(routes::solutions::export))
         .route("/api/v1/solutions/{id}/nodes/{node}", get(routes::solutions::node))
         .route("/api/v1/solutions/{id}/nodes/{node}/analysis", get(routes::solutions::analysis))

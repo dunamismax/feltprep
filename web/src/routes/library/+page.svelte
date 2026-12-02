@@ -21,6 +21,7 @@
 		streetLabel
 	} from '#lib/solver/grid.ts';
 	import { appSession } from '#lib/solver/session.svelte.ts';
+	import { computeSpotFingerprint } from '#lib/solver/locks.ts';
 
 	let items = $state<SolutionSummary[]>([]);
 	let total = $state(0);
@@ -110,10 +111,13 @@
 		actionError = null;
 		try {
 			const full = await getSolution(sol.slug ?? sol.id);
+			const cfgCopy = JSON.parse(JSON.stringify(full.config)) as typeof full.config;
 			appSession.stageSetupDraft({
-				config: JSON.parse(JSON.stringify(full.config)),
+				config: cfgCopy,
 				storage: full.storage_mode,
-				sourceTitle: full.title
+				sourceTitle: full.title,
+				originSpotFingerprint: computeSpotFingerprint(cfgCopy),
+				parentSolutionId: full.id
 			});
 			await goto(setupHref);
 		} catch (err) {
@@ -441,6 +445,9 @@
 								{/if}
 								{#if sol.payoff_unit === 'cste'}
 									<span class="fp-badge-i16">ICM</span>
+								{/if}
+								{#if sol.has_locks}
+									<span class="fp-badge-lock-pending">Locked</span>
 								{/if}
 							</div>
 						</div>

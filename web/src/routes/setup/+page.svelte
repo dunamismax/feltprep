@@ -18,6 +18,7 @@
 		BetSizings,
 		JobEvent,
 		JobView,
+		NodeLockConfig,
 		PreflightResponse,
 		SizingPreset,
 		SolveConfig,
@@ -25,8 +26,9 @@
 		StreetSizings,
 		TournamentConfig
 	} from '#lib/solver/api-types.ts';
-	import { formatBytes, streetLabel } from '#lib/solver/grid.ts';
+	import { formatBytes, playerLabel, streetLabel } from '#lib/solver/grid.ts';
 	import { validateTournamentConfig } from '#lib/solver/icm.ts';
+	import { computeSpotFingerprint } from '#lib/solver/locks.ts';
 	import { parseRangePreview } from '#lib/solver/range.ts';
 	import { appSession } from '#lib/solver/session.svelte.ts';
 
@@ -91,6 +93,9 @@
 	let cancelling = $state(false);
 	let submitError = $state<string | null>(null);
 	let draftNotice = $state<string | null>(null);
+	let stagedLocks = $state<NodeLockConfig[]>([]);
+	let locksOriginFingerprint = $state<string | null>(null);
+	let parentSolutionId = $state<string | null>(null);
 	let closeSse: (() => void) | null = null;
 	let cancelPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -163,7 +168,7 @@
 		return null;
 	});
 
-	function buildSolveConfig(): SolveConfig {
+	function buildBaseSolveConfig(): SolveConfig {
 		const cfg: SolveConfig = {
 			board: boardCards.join(' '),
 			oop_range: oopRange.trim(),
@@ -181,6 +186,22 @@
 		}
 		if (icmEnabled && tournamentParse.config) {
 			cfg.tournament = tournamentParse.config;
+		}
+		return cfg;
+	}
+
+	const currentSpotFingerprint = $derived(computeSpotFingerprint(buildBaseSolveConfig()));
+	const locksStale = $derived(
+		stagedLocks.length > 0 &&
+			locksOriginFingerprint !== null &&
+			currentSpotFingerprint !== locksOriginFingerprint
+	);
+
+	function buildSolveConfig(): SolveConfig {
+		const cfg = buildBaseSolveConfig();
+		// Strict spot-fingerprint provenance (`ERRORS.md` #3): never silently apply stale locks.
+		if (stagedLocks.length > 0 && !locksStale) {
+			cfg.locks = clonePlain(stagedLocks);
 		}
 		return cfg;
 	}
@@ -363,7 +384,8 @@
 			const job = await postSolve({
 				config: buildSolveConfig(),
 				storage: storageMode,
-				report_every: Math.max(1, Math.round(Number(reportEvery)))
+				report_every: Math.max(1, Math.round(Number(reportEvery))),
+				parent_solution_id: stagedLocks.length > 0 && !locksStale ? parentSolutionId : null
 			});
 			activeJob = job;
 			closeSse = subscribeJobEvents(job.events_url, {
@@ -462,8 +484,19 @@
 					icmIpSeat = c.tournament.seats[1];
 				}
 				if (draft.storage) storageMode = draft.storage;
+				if (c.locks && c.locks.length > 0) {
+					stagedLocks = clonePlain(c.locks);
+					locksOriginFingerprint = draft.originSpotFingerprint ?? computeSpotFingerprint(c);
+				} else {
+					stagedLocks = [];
+					locksOriginFingerprint = null;
+				}
+				parentSolutionId = draft.parentSolutionId ?? null;
 				if (draft.sourceTitle) {
-					draftNotice = `Loaded spot setup from "${draft.sourceTitle}". Edit any parameter and solve.`;
+					draftNotice =
+						stagedLocks.length > 0
+							? `Loaded spot setup with ${stagedLocks.length} node lock(s) from "${draft.sourceTitle}". Editing board, ranges, pot, stacks, or sizings flags locks stale so they are never silently misapplied.`
+							: `Loaded spot setup from "${draft.sourceTitle}". Edit any parameter and solve.`;
 				}
 			} else if (appSession.config?.presets.sizings.length) {
 				const std =
@@ -508,6 +541,71 @@
 			<div class="fp-alert fp-alert-ok mt-3" role="status">{draftNotice}</div>
 		{/if}
 	</section>
+
+	{#if stagedLocks.length > 0}
+		<section
+			class="fp-panel fp-section-stack gap-3"
+			aria-label="Staged node locks and spot provenance"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					<h2 class="fp-h2 mb-0">Staged Node Locks ({stagedLocks.length})</h2>
+					{#if locksStale}
+						<span class="fp-badge-lock-stale">Stale · Excluded</span>
+					{:else}
+						<span class="fp-badge-measured">Spot provenance verified</span>
+					{/if}
+				</div>
+				<button
+					type="button"
+					class="fp-btn fp-btn-ghost fp-btn-sm"
+					onclick={() => {
+						stagedLocks = [];
+						locksOriginFingerprint = null;
+					}}
+				>
+					{locksStale ? 'Clear Stale Locks' : 'Clear All Locks'}
+				</button>
+			</div>
+
+			{#if locksStale}
+				<div class="fp-alert fp-alert-warn" role="alert">
+					Spot parameters changed since these locks were captured. Stale locks are automatically
+					excluded from solving so they cannot silently freeze the wrong strategy on a modified
+					tree. Clear them or revert your spot edits to re-enable.
+				</div>
+			{/if}
+
+			<div class="fp-pill-row">
+				{#each stagedLocks as lock, lIdx (`${lock.line}-${lock.player}-${lIdx}`)}
+					<div class="fp-lock-chip {locksStale ? 'fp-lock-chip-stale' : ''}">
+						<span class="fp-lock-chip-jump">
+							<strong>{playerLabel(lock.player)}</strong>
+							<span class="fp-mono">{lock.line ? lock.line : 'root'}</span>
+							{#if lock.freqs}
+								<span class="fp-help num">
+									· [{lock.freqs.map((f) => `${Math.round(f * 100)}%`).join(' / ')}]
+								</span>
+							{:else if lock.strategy}
+								<span class="fp-help num">· per-combo lock ({lock.strategy.length} entries)</span>
+							{/if}
+						</span>
+						<button
+							type="button"
+							class="fp-lock-chip-remove"
+							aria-label={`Remove lock on ${lock.line || 'root'}`}
+							onclick={() => {
+								stagedLocks = stagedLocks.filter((_, i) => i !== lIdx);
+								if (stagedLocks.length === 0) locksOriginFingerprint = null;
+							}}
+						>
+							×
+						</button>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/if}
 
 	{#if activeJob}
 		<SolveProgressPanel

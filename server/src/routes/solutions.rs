@@ -1,6 +1,7 @@
 //! Solution library, warm LRU inspection, and `.fpsol` / CLI JSON export & import routes.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -9,8 +10,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use engine::binary::{is_fpsol_magic, DEFAULT_MAX_UNCOMPRESSED_BYTES};
 use engine::cards;
-use engine::config::SolveConfig;
-use engine::query::{NodeAnalysisView, NodeSnapshot, RunoutMatrix, SolutionMetaView, SolutionView};
+use engine::config::{NodeLock, SolveConfig};
+use engine::fit::LockSpreadMode;
+use engine::query::{
+    LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, RunoutMatrix, SolutionMetaView, SolutionView,
+};
 use engine::range::{self, NUM_COMBOS};
 use engine::solution::Solution;
 use engine::tree::NodeKind;
@@ -461,4 +465,186 @@ pub async fn import(
         resp.headers_mut().insert(header::LOCATION, loc);
     }
     Ok(resp)
+}
+
+const MAX_EXPLOIT_LOCKS: usize = 64;
+
+/// One pending node lock / strategy override submitted to `/exploit` or `/lock-fit`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockOverrideInput {
+    #[serde(default)]
+    pub node: Option<u32>,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub player: Option<u8>,
+    #[serde(default)]
+    pub freqs: Option<Vec<f64>>,
+    #[serde(default)]
+    pub strategy: Option<Vec<f64>>,
+}
+
+fn resolve_override_inputs(view: &SolutionView, locks: &[LockOverrideInput]) -> Result<Vec<(u32, Vec<f32>)>, String> {
+    if locks.len() > MAX_EXPLOIT_LOCKS {
+        return Err(format!("at most {MAX_EXPLOIT_LOCKS} node locks may be previewed at once"));
+    }
+    let tree = view.tree();
+    let mut out = Vec::with_capacity(locks.len());
+    let mut seen = std::collections::HashSet::with_capacity(locks.len());
+    for (idx, item) in locks.iter().enumerate() {
+        let tag = format!("locks[{idx}]");
+        let node = match (item.node, item.line.as_deref()) {
+            (Some(n), None) => {
+                if n >= view.node_count() {
+                    return Err(format!("{tag}: node {n} is out of range ({} nodes)", view.node_count()));
+                }
+                n
+            }
+            (None, Some(line)) => tree.resolve_line(line).map_err(|e| format!("{tag}: {e}"))?,
+            (Some(n), Some(line)) => {
+                let resolved = tree.resolve_line(line).map_err(|e| format!("{tag}: {e}"))?;
+                if resolved != n {
+                    return Err(format!("{tag}: node {n} disagrees with line {line:?} (resolves to node {resolved})"));
+                }
+                n
+            }
+            (None, None) => return Err(format!("{tag}: must specify either `node` or `line`")),
+        };
+        if !seen.insert(node) {
+            return Err(format!("{tag}: duplicate lock for node {node}"));
+        }
+        let NodeKind::Decision { player: acting, actions } = &tree.node(node).kind else {
+            return Err(format!("{tag}: node {node} is not a decision node"));
+        };
+        if let Some(p) = item.player {
+            if p != *acting {
+                return Err(format!("{tag}: node {node} is acted on by player {acting}, not player {p}"));
+            }
+        }
+        let n_combos = view.combo_count(node, *acting)?;
+        let nl = NodeLock {
+            line: view.node_line(node)?,
+            player: *acting,
+            freqs: item.freqs.clone(),
+            strategy: item.strategy.clone(),
+        };
+        let expanded = nl.expand(actions.len(), n_combos).map_err(|e| format!("{tag}: {e}"))?;
+        out.push((node, expanded));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExploitRequest {
+    #[serde(default)]
+    pub hero: Option<u8>,
+    #[serde(default)]
+    pub locks: Vec<LockOverrideInput>,
+    #[serde(default)]
+    pub inspect_node: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct ExploitResponse {
+    #[serde(flatten)]
+    pub report: MaxExploitReport,
+    pub elapsed_ms: u64,
+}
+
+/// `POST /api/v1/solutions/{id}/exploit`: instant Max-Exploit Best Response against
+/// pending node lock(s) without re-solving CFR. Requires `Entitled` (D-5, D-14).
+pub async fn exploit(
+    State(state): State<AppState>,
+    caller: Entitled,
+    Path(id_or_slug): Path<String>,
+    ApiJson(req): ApiJson<ExploitRequest>,
+) -> ApiResult<Json<ExploitResponse>> {
+    if let Some(h) = req.hero {
+        if h > 1 {
+            return Err(ApiError::invalid_config(format!("hero must be 0 (OOP) or 1 (IP), got {h}")));
+        }
+    }
+    let viewer = Viewer { user_id: caller.user_id, can_read_unowned: caller.user_id.is_none() };
+    let row = store::get_accessible(state.db(), &id_or_slug, viewer).await?;
+    let view = state.cache().get_or_load(row.id).await?;
+
+    let _permit = state.preflight_gate().acquire().await.map_err(|e| ApiError::internal("exploit gate", e))?;
+    let started = Instant::now();
+    let report = tokio::task::spawn_blocking(move || -> Result<MaxExploitReport, String> {
+        let overrides = resolve_override_inputs(&view, &req.locks)?;
+        let hero = match req.hero {
+            Some(h) => h,
+            None => {
+                if let Some(nid) = req.inspect_node {
+                    if let Some(NodeKind::Decision { player, .. }) =
+                        (nid < view.node_count()).then(|| &view.tree().node(nid).kind)
+                    {
+                        *player
+                    } else {
+                        0
+                    }
+                } else if let Some(&(first_node, _)) = overrides.first() {
+                    match &view.tree().node(first_node).kind {
+                        NodeKind::Decision { player, .. } => 1 - *player,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                }
+            }
+        };
+        view.max_exploit_report(hero, &overrides, req.inspect_node)
+    })
+    .await
+    .map_err(|e| ApiError::internal("exploit task", e))?
+    .map_err(ApiError::invalid_config)?;
+
+    Ok(Json(ExploitResponse { report, elapsed_ms: started.elapsed().as_millis() as u64 }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockFitRequest {
+    pub node: u32,
+    pub mode: LockSpreadMode,
+    pub target_freqs: Vec<f32>,
+    #[serde(default)]
+    pub combo_indices: Option<Vec<u32>>,
+    #[serde(default)]
+    pub locks: Vec<LockOverrideInput>,
+}
+
+#[derive(Serialize)]
+pub struct LockFitResponse {
+    #[serde(flatten)]
+    pub fit: LockFitResult,
+    pub elapsed_ms: u64,
+}
+
+/// `POST /api/v1/solutions/{id}/lock-fit`: computes a node-lock strategy hitting
+/// `target_freqs` over the selected combos using `direct`, `proportional`,
+/// `least_ev_loss`, or `least_exploitable` fitting. Requires `Entitled` (D-5, D-14).
+pub async fn lock_fit(
+    State(state): State<AppState>,
+    caller: Entitled,
+    Path(id_or_slug): Path<String>,
+    ApiJson(req): ApiJson<LockFitRequest>,
+) -> ApiResult<Json<LockFitResponse>> {
+    let viewer = Viewer { user_id: caller.user_id, can_read_unowned: caller.user_id.is_none() };
+    let row = store::get_accessible(state.db(), &id_or_slug, viewer).await?;
+    let view = state.cache().get_or_load(row.id).await?;
+
+    let _permit = state.preflight_gate().acquire().await.map_err(|e| ApiError::internal("lock-fit gate", e))?;
+    let started = Instant::now();
+    let fit = tokio::task::spawn_blocking(move || -> Result<LockFitResult, String> {
+        let overrides = resolve_override_inputs(&view, &req.locks)?;
+        view.fit_lock(req.node, req.mode, &req.target_freqs, req.combo_indices.as_deref(), &overrides)
+    })
+    .await
+    .map_err(|e| ApiError::internal("lock-fit task", e))?
+    .map_err(ApiError::invalid_config)?;
+
+    Ok(Json(LockFitResponse { fit, elapsed_ms: started.elapsed().as_millis() as u64 }))
 }

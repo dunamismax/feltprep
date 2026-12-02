@@ -206,6 +206,10 @@ pub struct StorageUsage {
 
 /// Default human-friendly title for a newly solved or imported spot.
 pub fn default_title(street: &str, board: &str, is_resume: bool) -> String {
+    default_title_with_flags(street, board, is_resume, false)
+}
+
+pub fn default_title_with_flags(street: &str, board: &str, is_resume: bool, has_locks: bool) -> String {
     let label = match street {
         "flop" => "Flop",
         "turn" => "Turn",
@@ -214,6 +218,8 @@ pub fn default_title(street: &str, board: &str, is_resume: bool) -> String {
     };
     if is_resume {
         format!("{label} · {board} (deeper)")
+    } else if has_locks {
+        format!("{label} · {board} (locked)")
     } else {
         format!("{label} · {board}")
     }
