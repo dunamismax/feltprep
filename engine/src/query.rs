@@ -1007,6 +1007,108 @@ pub struct NodeAnalysisView {
     pub combos: Vec<ComboAnalysisEntry>,
 }
 
+/// Decision-quality tier graded strictly by EV loss as a percentage of the current pot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrillGrade {
+    Best,
+    Good,
+    Inaccuracy,
+    Mistake,
+    Blunder,
+}
+
+/// Maximum EV gap (% of pot) between the top two actions to classify a decision as close.
+pub const DRILL_CLOSE_EV_GAP_PCT_POT: f32 = 3.0;
+
+/// Maximum equilibrium frequency of the dominant action to classify a mixed decision as close.
+pub const DRILL_CLOSE_MAX_FREQ: f32 = 0.85;
+
+/// Grades a decision against the engine's exact action EVs by EV loss as `% of pot`:
+/// - `Best`: `<= 0.25%` pot
+/// - `Good`: `<= 1.0%` pot
+/// - `Inaccuracy`: `<= 2.5%` pot
+/// - `Mistake`: `<= 5.0%` pot
+/// - `Blunder`: `> 5.0%` pot
+pub fn grade_ev_loss_pct_of_pot(ev_loss_pct_of_pot: f32) -> DrillGrade {
+    if ev_loss_pct_of_pot <= 0.25 {
+        DrillGrade::Best
+    } else if ev_loss_pct_of_pot <= 1.0 {
+        DrillGrade::Good
+    } else if ev_loss_pct_of_pot <= 2.5 {
+        DrillGrade::Inaccuracy
+    } else if ev_loss_pct_of_pot <= 5.0 {
+        DrillGrade::Mistake
+    } else {
+        DrillGrade::Blunder
+    }
+}
+
+/// Filters for dealing a real reach-weighted practice drill spot from a solved tree.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DrillFilter {
+    /// `None` = either OOP or IP; `Some(0)` = OOP; `Some(1)` = IP.
+    #[serde(default)]
+    pub hero: Option<u8>,
+    /// Optional street filter (`"flop"`, `"turn"`, or `"river"`). Ignored when `node` is set.
+    #[serde(default)]
+    pub street: Option<String>,
+    /// Optional specific decision node ID to drill at.
+    #[serde(default)]
+    pub node: Option<u32>,
+    /// When true, restrict deals to close / mixed spots (`ev_gap <= 3% pot` or `max_freq <= 85%`).
+    #[serde(default)]
+    pub close_only: bool,
+    /// Optional pinned exact combo, e.g. `"AhKd"` (case-insensitive, either card order).
+    #[serde(default)]
+    pub combo: Option<String>,
+    /// Optional list of recently dealt `(node, combo_index)` pairs to avoid immediate repeats
+    /// when other eligible spots exist.
+    #[serde(default)]
+    pub exclude: Vec<(u32, u32)>,
+}
+
+/// One legal action for a dealt drill hand, paired with exact equilibrium frequency, EV,
+/// EV loss vs the highest-EV action, and pre-computed grade tier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrillActionOption {
+    pub index: usize,
+    pub action: ActionView,
+    pub frequency: f32,
+    pub ev: f32,
+    pub ev_loss: f32,
+    pub ev_loss_pct_of_pot: f32,
+    pub grade: DrillGrade,
+}
+
+/// Complete reach-weighted practice hand dealt by `GET /api/v1/solutions/:id/drill`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrillSpotView {
+    pub node: NodeView,
+    pub path: Vec<BreadcrumbStep>,
+    pub hero: u8,
+    pub payoff_unit: String,
+    pub metric: String,
+    pub combo_index: u32,
+    pub cards: String,
+    pub hand_class: String,
+    pub reach: f32,
+    pub ev_weight: f32,
+    pub ev: f32,
+    pub best_ev: f32,
+    pub best_action_index: usize,
+    pub ev_gap_pct_of_pot: f32,
+    pub is_close: bool,
+    pub equity: Option<f32>,
+    pub eqr: Option<f32>,
+    pub category: HandClassification,
+    pub blocker: BlockerScore,
+    pub range_action_freqs: Vec<f32>,
+    pub actions: Vec<DrillActionOption>,
+    pub eligible_combos: usize,
+    pub seed: u64,
+}
+
 // =====================================================================================
 // SolutionView
 // =====================================================================================
@@ -3209,6 +3311,829 @@ impl SolutionView {
             opp_exploit_gain_chips,
         })
     }
+
+    /// Deals a real reach-weighted practice decision from the solved tree matching `filter`,
+    /// graded against exact engine per-action EVs.
+    ///
+    /// - When `filter.node` is `Some(id)`, samples directly from live combos at `id` weighted
+    ///   by exact `combo_ev_weights` (`reach * compatible_opponent_mass`).
+    /// - When `filter.node` is `None`, runs exact equilibrium forward playouts from the root
+    ///   (drawing disjoint `(oop, ip)` hands proportional to `oop_weight * ip_weight`, stepping
+    ///   by equilibrium strategy and uniform non-colliding chance cards) so every visited
+    ///   `(node, combo)` appears with its exact reach-weighted probability.
+    pub fn drill_spot(&self, filter: &DrillFilter, seed: u64) -> Result<DrillSpotView, String> {
+        if let Some(hero) = filter.hero {
+            self.check_player(hero)?;
+        }
+
+        let pinned_combo: Option<(Card, Card, u32)> = match filter.combo.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => {
+                let parsed = cards::parse_cards(s)?;
+                if parsed.len() != 2 {
+                    return Err(format!("pinned combo {s:?} must specify exactly 2 cards like AhKd"));
+                }
+                let idx = range::combo_index(parsed[0], parsed[1]) as u32;
+                Some((parsed[0], parsed[1], idx))
+            }
+            _ => None,
+        };
+
+        let mut rng = DrillRng::new(seed);
+
+        if let Some(node_id) = filter.node {
+            self.drill_specific_node(node_id, filter, pinned_combo, seed, &mut rng)
+        } else {
+            let street_filter = match filter.street.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => Some(parse_drill_street(s)?),
+                _ => None,
+            };
+            self.drill_tree_walk(filter, street_filter, pinned_combo, seed, &mut rng)
+        }
+    }
+
+    fn drill_specific_node(
+        &self,
+        node_id: u32,
+        filter: &DrillFilter,
+        pinned_combo: Option<(Card, Card, u32)>,
+        seed: u64,
+        rng: &mut DrillRng,
+    ) -> Result<DrillSpotView, String> {
+        self.check_node(node_id)?;
+        let tree_node = self.game.tree().node(node_id);
+        let NodeKind::Decision { player, actions } = &tree_node.kind else {
+            return Err(format!("node {node_id} is not a decision node"));
+        };
+        let player = *player;
+        let num_actions = actions.len();
+        if let Some(h) = filter.hero {
+            if h != player {
+                let actual = if player == 0 { "OOP" } else { "IP" };
+                let wanted = if h == 0 { "OOP" } else { "IP" };
+                return Err(format!("node {node_id} is acted on by {actual}, not {wanted}"));
+            }
+        }
+
+        let board = self.game.board_at(node_id);
+        let board_mask = cards::mask_of(board);
+        if let Some((a, b, _)) = pinned_combo {
+            if (cards::card_mask(a) | cards::card_mask(b)) & board_mask != 0 {
+                return Err(format!(
+                    "combo {}{} conflicts with the board at node {node_id}",
+                    cards::card_to_string(a),
+                    cards::card_to_string(b)
+                ));
+            }
+        }
+
+        let hero_reach = self.reach(node_id, player, false)?;
+        let opp_reach_chance = self.reach(node_id, 1 - player, true)?;
+        let compat_mass = self.game.compatible_mass(node_id, player, &opp_reach_chance);
+        let strat = self.strategy(node_id)?;
+        let action_evs = self.combo_action_evs(node_id)?;
+        let indices = self.game.combo_indices(node_id, player);
+        let n_combos = indices.len();
+        let pot = tree_node.pot;
+
+        let mut all_candidates: Vec<(usize, f64)> = Vec::new();
+        let mut pinned_found_in_range = false;
+        let mut pinned_reached = false;
+        let mut pinned_failed_close = false;
+
+        for slot in 0..n_combos {
+            let idx = indices[slot];
+            if let Some((_, _, target_idx)) = pinned_combo {
+                if idx != target_idx {
+                    continue;
+                }
+                pinned_found_in_range = true;
+            }
+            let w = (hero_reach[slot] as f64) * (compat_mass[slot] as f64);
+            if w <= 1e-12 {
+                continue;
+            }
+            pinned_reached = true;
+            let mut slot_evs = Vec::with_capacity(num_actions);
+            let mut slot_freqs = Vec::with_capacity(num_actions);
+            let mut all_finite = true;
+            for a in 0..num_actions {
+                let ev = action_evs[a * n_combos + slot];
+                if !ev.is_finite() {
+                    all_finite = false;
+                    break;
+                }
+                slot_evs.push(ev);
+                slot_freqs.push(strat[a * n_combos + slot]);
+            }
+            if !all_finite {
+                continue;
+            }
+            if filter.close_only {
+                let (_, is_close) = evaluate_close_decision(&slot_evs, &slot_freqs, pot);
+                if !is_close {
+                    pinned_failed_close = true;
+                    continue;
+                }
+            }
+            all_candidates.push((slot, w));
+        }
+
+        if all_candidates.is_empty() {
+            if let Some((a, b, _)) = pinned_combo {
+                let cname = format!("{}{}", cards::card_to_string(a), cards::card_to_string(b));
+                let seat = if player == 0 { "OOP" } else { "IP" };
+                if !pinned_found_in_range {
+                    return Err(format!("combo {cname} is not in {seat}'s range at node {node_id}"));
+                }
+                if !pinned_reached {
+                    return Err(format!("combo {cname} has zero reaching weight or opponent combos at node {node_id}"));
+                }
+                if pinned_failed_close {
+                    return Err(format!(
+                        "combo {cname} is not a close decision at node {node_id}; turn off 'Close decisions only' to drill it"
+                    ));
+                }
+            }
+            if filter.close_only {
+                return Err(format!(
+                    "no close decisions found at node {node_id}; turn off 'Close decisions only' or choose another node"
+                ));
+            }
+            return Err(format!("no reaching combos with finite EVs found at node {node_id}"));
+        }
+
+        let eligible_combos = all_candidates.len();
+        let non_excluded: Vec<(usize, f64)> = all_candidates
+            .iter()
+            .copied()
+            .filter(|&(slot, _)| !filter.exclude.contains(&(node_id, indices[slot])))
+            .collect();
+        let pool = if !non_excluded.is_empty() { &non_excluded } else { &all_candidates };
+        let chosen_slot = sample_weighted_slot(pool, rng);
+
+        self.build_drill_spot_view(node_id, player, chosen_slot, &action_evs, eligible_combos, seed)
+    }
+
+    fn drill_tree_walk(
+        &self,
+        filter: &DrillFilter,
+        street_filter: Option<Street>,
+        pinned_combo: Option<(Card, Card, u32)>,
+        seed: u64,
+        rng: &mut DrillRng,
+    ) -> Result<DrillSpotView, String> {
+        let root_street = self.game.tree().node(0).street;
+        if let Some(target_street) = street_filter {
+            if street_rank(target_street) < street_rank(root_street) {
+                return Err(format!(
+                    "this solution starts on the {}; {} decisions are not in this tree",
+                    street_str(root_street),
+                    street_str(target_street)
+                ));
+            }
+        }
+
+        let root_board = self.game.board_at(0);
+        let root_board_mask = cards::mask_of(root_board);
+        if let Some((a, b, _)) = pinned_combo {
+            if (cards::card_mask(a) | cards::card_mask(b)) & root_board_mask != 0 {
+                return Err(format!(
+                    "combo {}{} conflicts with the starting board",
+                    cards::card_to_string(a),
+                    cards::card_to_string(b)
+                ));
+            }
+        }
+
+        let oop_hands = self.game.live_combos(0, 0);
+        let ip_hands = self.game.live_combos(0, 1);
+        let oop_indices = self.game.combo_indices(0, 0);
+        let ip_indices = self.game.combo_indices(0, 1);
+        let oop_weights = self.reach(0, 0, false)?;
+        let ip_weights = self.reach(0, 1, false)?;
+
+        let oop_cdf = build_cdf(&oop_weights);
+        let ip_cdf = build_cdf(&ip_weights);
+        if oop_cdf.is_empty() || ip_cdf.is_empty() {
+            return Err("solution has an empty starting range".to_string());
+        }
+
+        // Precompute pinned-combo seat options if a specific combo is requested.
+        struct PinnedSeatOption {
+            seat: u8,
+            hero_slot: usize,
+            opp_cdf: Vec<(usize, f64)>,
+            pair_mass: f64,
+        }
+
+        let pinned_options: Vec<PinnedSeatOption> = if let Some((pa, pb, target_idx)) = pinned_combo {
+            let mut opts = Vec::new();
+            let allowed_seats: &[u8] = match filter.hero {
+                Some(0) => &[0],
+                Some(1) => &[1],
+                _ => &[0, 1],
+            };
+            for &seat in allowed_seats {
+                let (h_indices, h_weights, o_hands, o_weights) = if seat == 0 {
+                    (oop_indices, &oop_weights, ip_hands, &ip_weights)
+                } else {
+                    (ip_indices, &ip_weights, oop_hands, &oop_weights)
+                };
+                if let Ok(h_slot) = h_indices.binary_search(&target_idx) {
+                    let hw = h_weights[h_slot] as f64;
+                    if hw > 1e-12 {
+                        let hero_mask = cards::card_mask(pa) | cards::card_mask(pb);
+                        let mut opp_entries = Vec::new();
+                        let mut acc = 0.0f64;
+                        for (j, &(oa, ob)) in o_hands.iter().enumerate() {
+                            let ow = o_weights[j] as f64;
+                            if ow > 1e-12 && (cards::card_mask(oa) | cards::card_mask(ob)) & hero_mask == 0 {
+                                acc += ow;
+                                opp_entries.push((j, acc));
+                            }
+                        }
+                        if acc > 1e-12 {
+                            opts.push(PinnedSeatOption {
+                                seat,
+                                hero_slot: h_slot,
+                                opp_cdf: opp_entries,
+                                pair_mass: hw * acc,
+                            });
+                        }
+                    }
+                }
+            }
+            if opts.is_empty() {
+                let cname = format!("{}{}", cards::card_to_string(pa), cards::card_to_string(pb));
+                let scope = match filter.hero {
+                    Some(0) => "OOP's starting range",
+                    Some(1) => "IP's starting range",
+                    _ => "either player's starting range",
+                };
+                return Err(format!("combo {cname} is not in {scope} with live opponent combos"));
+            }
+            opts
+        } else {
+            Vec::new()
+        };
+
+        let max_playouts: usize = if filter.close_only { 256 } else { 128 };
+        let max_node_evals: usize = 20;
+        let mut ev_cache: HashMap<u32, Vec<f32>> = HashMap::new();
+        let mut excluded_fallback: Option<(u32, u8, usize)> = None;
+        let mut total_candidates_seen: usize = 0;
+
+        for playout_idx in 0..max_playouts {
+            let (oop_idx, ip_idx, oop_hand, ip_hand, pinned_seat) = if !pinned_options.is_empty() {
+                let total_mass: f64 = pinned_options.iter().map(|o| o.pair_mass).sum();
+                let mut pick = rng.next_f64() * total_mass;
+                let mut chosen = &pinned_options[0];
+                for opt in &pinned_options {
+                    if pick <= opt.pair_mass {
+                        chosen = opt;
+                        break;
+                    }
+                    pick -= opt.pair_mass;
+                }
+                let opp_slot = sample_cdf(&chosen.opp_cdf, rng);
+                if chosen.seat == 0 {
+                    (
+                        oop_indices[chosen.hero_slot],
+                        ip_indices[opp_slot],
+                        oop_hands[chosen.hero_slot],
+                        ip_hands[opp_slot],
+                        Some(0u8),
+                    )
+                } else {
+                    (
+                        oop_indices[opp_slot],
+                        ip_indices[chosen.hero_slot],
+                        oop_hands[opp_slot],
+                        ip_hands[chosen.hero_slot],
+                        Some(1u8),
+                    )
+                }
+            } else {
+                // Draw disjoint (oop, ip) pair proportional to oop_weight * ip_weight.
+                let mut found = None;
+                for _ in 0..64 {
+                    let o_slot = sample_cdf(&oop_cdf, rng);
+                    let i_slot = sample_cdf(&ip_cdf, rng);
+                    let oh = oop_hands[o_slot];
+                    let ih = ip_hands[i_slot];
+                    if oh.0 != ih.0 && oh.0 != ih.1 && oh.1 != ih.0 && oh.1 != ih.1 {
+                        found = Some((oop_indices[o_slot], ip_indices[i_slot], oh, ih, None));
+                        break;
+                    }
+                }
+                let Some(pair) = found else {
+                    continue;
+                };
+                pair
+            };
+
+            let dealt_mask = cards::card_mask(oop_hand.0)
+                | cards::card_mask(oop_hand.1)
+                | cards::card_mask(ip_hand.0)
+                | cards::card_mask(ip_hand.1);
+
+            let mut cursor = 0u32;
+            let mut traj_matches: Vec<(u32, u8, usize, bool)> = Vec::new();
+
+            loop {
+                let node = self.game.tree().node(cursor);
+                match &node.kind {
+                    NodeKind::Decision { player, actions } => {
+                        let p = *player;
+                        let target_combo_idx = if p == 0 { oop_idx } else { ip_idx };
+                        let Ok(slot) = self.game.combo_indices(cursor, p).binary_search(&target_combo_idx) else {
+                            break;
+                        };
+                        let strat = self.strategy(cursor)?;
+                        let n_combos = self.game.live_combos(cursor, p).len();
+                        let n_actions = actions.len();
+
+                        let seat_ok = filter.hero.is_none_or(|h| h == p) && pinned_seat.is_none_or(|ps| ps == p);
+                        let street_ok = street_filter.is_none_or(|st| st == node.street);
+
+                        if seat_ok && street_ok && n_actions >= 1 {
+                            let mut max_f = 0.0f32;
+                            for a in 0..n_actions {
+                                max_f = max_f.max(strat[a * n_combos + slot]);
+                            }
+                            let is_mixed = n_actions >= 2 && max_f <= DRILL_CLOSE_MAX_FREQ;
+                            traj_matches.push((cursor, p, slot, is_mixed));
+                        }
+
+                        // Step forward by equilibrium strategy for this combo.
+                        let u = rng.next_f64();
+                        let mut acc = 0.0f64;
+                        let mut picked_a = n_actions - 1;
+                        for a in 0..n_actions {
+                            acc += (strat[a * n_combos + slot] as f64).max(0.0);
+                            if u <= acc {
+                                picked_a = a;
+                                break;
+                            }
+                        }
+                        cursor = actions[picked_a].child;
+                    }
+                    NodeKind::Chance { child_for_card, .. } => {
+                        let mut live_children: [u32; NUM_CARDS] = [0; NUM_CARDS];
+                        let mut count = 0usize;
+                        for (c, &child) in child_for_card.iter().enumerate() {
+                            if child != NO_CHILD && (dealt_mask & cards::card_mask(c as Card)) == 0 {
+                                live_children[count] = child;
+                                count += 1;
+                            }
+                        }
+                        if count == 0 {
+                            break;
+                        }
+                        let pick = (rng.next_u64() as usize) % count;
+                        cursor = live_children[pick];
+                    }
+                    NodeKind::Terminal(_) => break,
+                }
+            }
+
+            if traj_matches.is_empty() {
+                continue;
+            }
+            total_candidates_seen += traj_matches.len();
+
+            if !filter.close_only {
+                // Shuffle selection across the trajectory's matching decision nodes.
+                let start = (rng.next_u64() as usize) % traj_matches.len();
+                for offset in 0..traj_matches.len() {
+                    let (nid, p, slot, _) = traj_matches[(start + offset) % traj_matches.len()];
+                    let cidx = self.game.combo_indices(nid, p)[slot];
+                    let is_excluded = filter.exclude.contains(&(nid, cidx));
+                    if is_excluded {
+                        if excluded_fallback.is_none() {
+                            excluded_fallback = Some((nid, p, slot));
+                        }
+                        continue;
+                    }
+                    let action_evs = match ev_cache.entry(nid) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(self.combo_action_evs(nid)?),
+                    };
+                    if combo_has_finite_evs(
+                        action_evs,
+                        self.game.live_combos(nid, p).len(),
+                        slot,
+                        self.num_actions(nid)?,
+                    ) {
+                        let view = self.build_drill_spot_view(nid, p, slot, action_evs, total_candidates_seen, seed)?;
+                        return Ok(view);
+                    }
+                }
+                if playout_idx >= 24 {
+                    if let Some((nid, p, slot)) = excluded_fallback {
+                        let action_evs = self.combo_action_evs(nid)?;
+                        if combo_has_finite_evs(
+                            &action_evs,
+                            self.game.live_combos(nid, p).len(),
+                            slot,
+                            self.num_actions(nid)?,
+                        ) {
+                            return self.build_drill_spot_view(nid, p, slot, &action_evs, total_candidates_seen, seed);
+                        }
+                    }
+                }
+            } else {
+                // Close decisions only: check candidates with exact action EVs (cached per node).
+                // For the first 10 node evaluations, inspect candidates in unbiased reach-weighted
+                // order; once that budget is used, scan trajectories in O(1) for solver-mixed
+                // spots (`is_mixed`) before spending another `combo_action_evs` call.
+                let start = (rng.next_u64() as usize) % traj_matches.len();
+                for offset in 0..traj_matches.len() {
+                    let (nid, p, slot, is_mixed) = traj_matches[(start + offset) % traj_matches.len()];
+                    let already_cached = ev_cache.contains_key(&nid);
+                    if !already_cached && !is_mixed && ev_cache.len() >= 10 {
+                        continue;
+                    }
+                    if !already_cached && ev_cache.len() >= max_node_evals {
+                        continue;
+                    }
+                    let n_combos = self.game.live_combos(nid, p).len();
+                    let n_actions = self.num_actions(nid)?;
+                    if n_actions < 2 {
+                        continue;
+                    }
+                    let action_evs = match ev_cache.entry(nid) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(self.combo_action_evs(nid)?),
+                    };
+                    let strat = self.strategy(nid)?;
+                    let pot = self.game.tree().node(nid).pot;
+                    let mut slot_evs = Vec::with_capacity(n_actions);
+                    let mut slot_freqs = Vec::with_capacity(n_actions);
+                    let mut ok = true;
+                    for a in 0..n_actions {
+                        let ev = action_evs[a * n_combos + slot];
+                        if !ev.is_finite() {
+                            ok = false;
+                            break;
+                        }
+                        slot_evs.push(ev);
+                        slot_freqs.push(strat[a * n_combos + slot]);
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    let (_, is_close) = evaluate_close_decision(&slot_evs, &slot_freqs, pot);
+                    if !is_close {
+                        continue;
+                    }
+                    let cidx = self.game.combo_indices(nid, p)[slot];
+                    if filter.exclude.contains(&(nid, cidx)) {
+                        if excluded_fallback.is_none() {
+                            excluded_fallback = Some((nid, p, slot));
+                        }
+                        continue;
+                    }
+                    return self.build_drill_spot_view(nid, p, slot, action_evs, total_candidates_seen, seed);
+                }
+            }
+        }
+
+        // If `close_only` exhausted playouts without hitting a close spot on a sampled pair,
+        // scan the already-evaluated decision nodes in `ev_cache` (weighted by `combo_ev_weights`)
+        // before reporting that no close spots exist.
+        if filter.close_only && excluded_fallback.is_none() && !ev_cache.is_empty() {
+            let mut cached_nodes: Vec<u32> = ev_cache.keys().copied().collect();
+            cached_nodes.sort_unstable();
+            let mut pool: Vec<(u32, u8, usize, f64)> = Vec::new();
+            for nid in cached_nodes {
+                let tree_node = self.game.tree().node(nid);
+                let NodeKind::Decision { player, actions } = &tree_node.kind else {
+                    continue;
+                };
+                let p = *player;
+                if filter.hero.is_some_and(|h| h != p) || street_filter.is_some_and(|st| st != tree_node.street) {
+                    continue;
+                }
+                let n_actions = actions.len();
+                if n_actions < 2 {
+                    continue;
+                }
+                let Some(action_evs) = ev_cache.get(&nid) else {
+                    continue;
+                };
+                let hero_reach = self.reach(nid, p, false)?;
+                let opp_reach_chance = self.reach(nid, 1 - p, true)?;
+                let compat_mass = self.game.compatible_mass(nid, p, &opp_reach_chance);
+                let strat = self.strategy(nid)?;
+                let indices = self.game.combo_indices(nid, p);
+                let n_combos = indices.len();
+                let pot = tree_node.pot;
+
+                for slot in 0..n_combos {
+                    if let Some((_, _, target_idx)) = pinned_combo {
+                        if indices[slot] != target_idx {
+                            continue;
+                        }
+                    }
+                    let w = (hero_reach[slot] as f64) * (compat_mass[slot] as f64);
+                    if w <= 1e-12 {
+                        continue;
+                    }
+                    let mut slot_evs = Vec::with_capacity(n_actions);
+                    let mut slot_freqs = Vec::with_capacity(n_actions);
+                    let mut ok = true;
+                    for a in 0..n_actions {
+                        let ev = action_evs[a * n_combos + slot];
+                        if !ev.is_finite() {
+                            ok = false;
+                            break;
+                        }
+                        slot_evs.push(ev);
+                        slot_freqs.push(strat[a * n_combos + slot]);
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    let (_, is_close) = evaluate_close_decision(&slot_evs, &slot_freqs, pot);
+                    if is_close {
+                        pool.push((nid, p, slot, w));
+                    }
+                }
+            }
+            if !pool.is_empty() {
+                let non_excl: Vec<(usize, f64)> = pool
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, &(nid, p, slot, _))| {
+                        let cidx = self.game.combo_indices(nid, p)[slot];
+                        !filter.exclude.contains(&(nid, cidx))
+                    })
+                    .map(|(idx, &(_, _, _, w))| (idx, w))
+                    .collect();
+                let pick_pool: Vec<(usize, f64)> = if !non_excl.is_empty() {
+                    non_excl
+                } else {
+                    pool.iter().enumerate().map(|(idx, &(_, _, _, w))| (idx, w)).collect()
+                };
+                let chosen = sample_weighted_slot(&pick_pool, rng);
+                let (nid, p, slot, _) = pool[chosen];
+                let action_evs = ev_cache.get(&nid).expect("cached node");
+                return self.build_drill_spot_view(nid, p, slot, action_evs, pool.len(), seed);
+            }
+        }
+
+        if let Some((nid, p, slot)) = excluded_fallback {
+            let action_evs = match ev_cache.remove(&nid) {
+                Some(v) => v,
+                None => self.combo_action_evs(nid)?,
+            };
+            return self.build_drill_spot_view(nid, p, slot, &action_evs, total_candidates_seen.max(1), seed);
+        }
+
+        if filter.close_only {
+            Err("no close decisions found matching your filters; try turning off 'Close decisions only' or broadening your filters".to_string())
+        } else {
+            Err("no reachable decision spots found matching your filters".to_string())
+        }
+    }
+
+    fn build_drill_spot_view(
+        &self,
+        node_id: u32,
+        player: u8,
+        slot: usize,
+        action_evs_flat: &[f32],
+        eligible_combos: usize,
+        seed: u64,
+    ) -> Result<DrillSpotView, String> {
+        let node_view = self.node(node_id)?;
+        let path = self.node_path(node_id)?;
+        let actions_meta = node_view.actions.clone().ok_or_else(|| format!("node {node_id} is not a decision node"))?;
+        let num_actions = actions_meta.len();
+        let live = self.game.live_combos(node_id, player);
+        let n_combos = live.len();
+        let (c1, c2) = live[slot];
+        let combo_index = self.game.combo_indices(node_id, player)[slot];
+        let cards_str = format!("{}{}", cards::card_to_string(c1), cards::card_to_string(c2));
+        let cell_idx = grid_cell_index(c1, c2);
+        let hand_class = grid_cell_label((cell_idx / 13) as u8, (cell_idx % 13) as u8);
+
+        let hero_reach = self.reach(node_id, player, false)?;
+        let opp_reach_chance = self.reach(node_id, 1 - player, true)?;
+        let compat_mass = self.game.compatible_mass(node_id, player, &opp_reach_chance);
+        let reach = hero_reach[slot];
+        let ev_weight = reach * compat_mass[slot];
+
+        let strat = self.strategy(node_id)?;
+        let mut freqs = Vec::with_capacity(num_actions);
+        let mut evs = Vec::with_capacity(num_actions);
+        let mut combo_ev = 0.0f64;
+        let mut best_ev = f32::NEG_INFINITY;
+        let mut best_action_index = 0usize;
+
+        for a in 0..num_actions {
+            let f = strat[a * n_combos + slot];
+            let ev = action_evs_flat[a * n_combos + slot];
+            if !ev.is_finite() {
+                return Err(format!("combo {cards_str} has undefined EV at node {node_id}"));
+            }
+            freqs.push(f);
+            evs.push(ev);
+            combo_ev += (f as f64) * (ev as f64);
+            if ev > best_ev {
+                best_ev = ev;
+                best_action_index = a;
+            }
+        }
+
+        let pot = self.game.tree().node(node_id).pot;
+        let (ev_gap_pct_of_pot, is_close) = evaluate_close_decision(&evs, &freqs, pot);
+
+        let drill_actions: Vec<DrillActionOption> = actions_meta
+            .into_iter()
+            .enumerate()
+            .map(|(a, action)| {
+                let ev_loss = (best_ev - evs[a]).max(0.0);
+                let ev_loss_pct_of_pot = if pot > 0.0 { (100.0 * (ev_loss as f64) / pot) as f32 } else { 0.0 };
+                DrillActionOption {
+                    index: a,
+                    action,
+                    frequency: freqs[a],
+                    ev: evs[a],
+                    ev_loss,
+                    ev_loss_pct_of_pot,
+                    grade: grade_ev_loss_pct_of_pot(ev_loss_pct_of_pot),
+                }
+            })
+            .collect();
+
+        // Range aggregate frequencies at this node.
+        let total_reach: f64 = hero_reach.iter().map(|&r| r as f64).sum();
+        let range_action_freqs: Vec<f32> = if total_reach > 0.0 {
+            (0..num_actions)
+                .map(|a| {
+                    let s: f64 = (0..n_combos).map(|i| (hero_reach[i] as f64) * (strat[a * n_combos + i] as f64)).sum();
+                    (s / total_reach) as f32
+                })
+                .collect()
+        } else {
+            vec![0.0; num_actions]
+        };
+
+        let equities = self.game.showdown_equity(node_id, player, &opp_reach_chance);
+        let equity = equities[slot].is_finite().then_some(equities[slot]);
+        let eqr = if self.sol.config.tournament.is_some() {
+            None
+        } else {
+            let tree_node = self.game.tree().node(node_id);
+            let cfg = &self.sol.config;
+            let stake_in = (cfg.starting_pot * 0.5 + (cfg.effective_stack - tree_node.stacks[player as usize])) as f32;
+            equity.and_then(|eq| {
+                if eq > 1e-6 && pot > 0.0 {
+                    let val = (combo_ev as f32 + stake_in) / (eq * pot as f32);
+                    val.is_finite().then_some(val)
+                } else {
+                    None
+                }
+            })
+        };
+
+        let category = classify_hand((c1, c2), self.game.board_at(node_id));
+        let blocker = self.blocker_scores(node_id, player)?.swap_remove(slot);
+        let metric = if self.sol.config.tournament.is_some() { "nashconv" } else { "exploitability" };
+
+        Ok(DrillSpotView {
+            node: node_view,
+            path,
+            hero: player,
+            payoff_unit: self.sol.meta.payoff_unit.clone(),
+            metric: metric.to_string(),
+            combo_index,
+            cards: cards_str,
+            hand_class,
+            reach,
+            ev_weight,
+            ev: combo_ev as f32,
+            best_ev,
+            best_action_index,
+            ev_gap_pct_of_pot,
+            is_close,
+            equity,
+            eqr,
+            category,
+            blocker,
+            range_action_freqs,
+            actions: drill_actions,
+            eligible_combos,
+            seed,
+        })
+    }
+}
+
+struct DrillRng(u64);
+
+impl DrillRng {
+    fn new(seed: u64) -> Self {
+        Self(if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed })
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+}
+
+fn evaluate_close_decision(action_evs: &[f32], freqs: &[f32], pot: f64) -> (f32, bool) {
+    if action_evs.len() < 2 || pot <= 0.0 {
+        return (0.0, false);
+    }
+    let mut best = f32::NEG_INFINITY;
+    let mut second = f32::NEG_INFINITY;
+    for &ev in action_evs {
+        if ev >= best {
+            second = best;
+            best = ev;
+        } else if ev > second {
+            second = ev;
+        }
+    }
+    let ev_gap_pct_of_pot = if best.is_finite() && second.is_finite() {
+        (100.0 * (best - second).max(0.0) as f64 / pot) as f32
+    } else {
+        0.0
+    };
+    let max_freq = freqs.iter().copied().fold(0.0f32, f32::max);
+    let is_close = ev_gap_pct_of_pot <= DRILL_CLOSE_EV_GAP_PCT_POT || max_freq <= DRILL_CLOSE_MAX_FREQ;
+    (ev_gap_pct_of_pot, is_close)
+}
+
+fn parse_drill_street(s: &str) -> Result<Street, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "flop" => Ok(Street::Flop),
+        "turn" => Ok(Street::Turn),
+        "river" => Ok(Street::River),
+        other => Err(format!("unknown street filter {other:?}; expected flop, turn, or river")),
+    }
+}
+
+fn street_rank(s: Street) -> u8 {
+    match s {
+        Street::Flop => 0,
+        Street::Turn => 1,
+        Street::River => 2,
+    }
+}
+
+fn street_str(s: Street) -> &'static str {
+    match s {
+        Street::Flop => "flop",
+        Street::Turn => "turn",
+        Street::River => "river",
+    }
+}
+
+fn build_cdf(weights: &[f32]) -> Vec<(usize, f64)> {
+    let mut out = Vec::new();
+    let mut acc = 0.0f64;
+    for (i, &w) in weights.iter().enumerate() {
+        let wf = w as f64;
+        if wf > 1e-12 {
+            acc += wf;
+            out.push((i, acc));
+        }
+    }
+    out
+}
+
+fn sample_cdf(cdf: &[(usize, f64)], rng: &mut DrillRng) -> usize {
+    let total = cdf.last().map_or(0.0, |&(_, t)| t);
+    let u = rng.next_f64() * total;
+    let pos = cdf.partition_point(|&(_, cum)| cum < u);
+    cdf[pos.min(cdf.len() - 1)].0
+}
+
+fn sample_weighted_slot(items: &[(usize, f64)], rng: &mut DrillRng) -> usize {
+    let total: f64 = items.iter().map(|&(_, w)| w).sum();
+    let mut u = rng.next_f64() * total;
+    for &(slot, w) in items {
+        if u <= w {
+            return slot;
+        }
+        u -= w;
+    }
+    items.last().expect("non-empty candidate pool").0
+}
+
+fn combo_has_finite_evs(action_evs_flat: &[f32], n_combos: usize, slot: usize, n_actions: usize) -> bool {
+    (0..n_actions).all(|a| action_evs_flat[a * n_combos + slot].is_finite())
 }
 
 struct DynProfile<'a>(&'a dyn StrategyProfile);
@@ -3824,5 +4749,104 @@ mod tests {
         // ChipEV CategoryBucketView includes finite EQR.
         let anal = view.node_analysis(0, Some(0)).unwrap();
         assert!(anal.hand_categories.made.iter().any(|b| b.eqr.is_some()));
+    }
+
+    #[test]
+    fn drill_grade_tiers_match_pot_pct_thresholds() {
+        assert_eq!(grade_ev_loss_pct_of_pot(0.0), DrillGrade::Best);
+        assert_eq!(grade_ev_loss_pct_of_pot(0.25), DrillGrade::Best);
+        assert_eq!(grade_ev_loss_pct_of_pot(0.26), DrillGrade::Good);
+        assert_eq!(grade_ev_loss_pct_of_pot(1.0), DrillGrade::Good);
+        assert_eq!(grade_ev_loss_pct_of_pot(1.01), DrillGrade::Inaccuracy);
+        assert_eq!(grade_ev_loss_pct_of_pot(2.5), DrillGrade::Inaccuracy);
+        assert_eq!(grade_ev_loss_pct_of_pot(2.51), DrillGrade::Mistake);
+        assert_eq!(grade_ev_loss_pct_of_pot(5.0), DrillGrade::Mistake);
+        assert_eq!(grade_ev_loss_pct_of_pot(5.01), DrillGrade::Blunder);
+    }
+
+    #[test]
+    fn drill_spot_samples_weighted_combos_filters_and_grades_exact_evs() {
+        let mut cfg = turn_cfg();
+        cfg.oop_range = "AA,KK,QQ,AKs,AhKd,Ah5h,Ac5c,9s8s,7h6h".to_string();
+        cfg.ip_range = "JJ,TT,AQs,AQo,KhTh,8s7s".to_string();
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(120, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.0)).unwrap();
+
+        // 1. Specific node deal is deterministic for a fixed seed and matches exact action EVs.
+        let root_filter = DrillFilter { node: Some(0), ..DrillFilter::default() };
+        let s1 = view.drill_spot(&root_filter, 42).unwrap();
+        let s2 = view.drill_spot(&root_filter, 42).unwrap();
+        assert_eq!(s1, s2);
+        assert_eq!(s1.node.id, 0);
+        assert_eq!(s1.hero, 0);
+        assert!(s1.ev_weight > 0.0);
+        assert!(s1.reach > 0.0);
+        assert_eq!(s1.actions[s1.best_action_index].ev_loss, 0.0);
+        assert_eq!(s1.actions[s1.best_action_index].grade, DrillGrade::Best);
+        let raw_action_evs = view.combo_action_evs(0).unwrap();
+        let indices = view.game().combo_indices(0, 0);
+        let slot = indices.binary_search(&s1.combo_index).unwrap();
+        let n_combos = indices.len();
+        for act in &s1.actions {
+            let expected = raw_action_evs[act.index * n_combos + slot];
+            assert!((act.ev - expected).abs() < 1e-6);
+            assert!(act.ev_loss >= 0.0);
+        }
+
+        // 2. Pinned exact combo works in either card order and rejects board collisions.
+        let pinned_a = view
+            .drill_spot(&DrillFilter { node: Some(0), combo: Some("AhKd".into()), ..DrillFilter::default() }, 7)
+            .unwrap();
+        let pinned_b = view
+            .drill_spot(&DrillFilter { node: Some(0), combo: Some("kdah".into()), ..DrillFilter::default() }, 7)
+            .unwrap();
+        assert_eq!(pinned_a.combo_index, pinned_b.combo_index);
+        assert_eq!(pinned_a.hand_class, "AKo");
+        assert!(view
+            .drill_spot(&DrillFilter { node: Some(0), combo: Some("QsKd".into()), ..DrillFilter::default() }, 1)
+            .is_err());
+
+        // 3. Tree walk respects hero seat and street filters, and rejects earlier streets.
+        let ip_turn = view
+            .drill_spot(&DrillFilter { hero: Some(1), street: Some("turn".into()), ..DrillFilter::default() }, 101)
+            .unwrap();
+        assert_eq!(ip_turn.hero, 1);
+        assert_eq!(ip_turn.node.street, Street::Turn);
+
+        let river_spot =
+            view.drill_spot(&DrillFilter { street: Some("river".into()), ..DrillFilter::default() }, 202).unwrap();
+        assert_eq!(river_spot.node.street, Street::River);
+        assert_eq!(river_spot.node.board.len(), 5);
+
+        assert!(view.drill_spot(&DrillFilter { street: Some("flop".into()), ..DrillFilter::default() }, 303).is_err());
+
+        // 4. Close decisions only filter verifies every dealt spot satisfies `is_close`.
+        let close_spot = view.drill_spot(&DrillFilter { close_only: true, ..DrillFilter::default() }, 404).unwrap();
+        assert!(close_spot.is_close);
+        assert!(close_spot.actions.len() >= 2);
+
+        // 5. Never deals a zero-compatible-opponent-mass combo (no NaN action EVs).
+        let zcfg = SolveConfig {
+            board: "2h 7d 9c Jd 3s".to_string(),
+            oop_range: "AcAd,AsAh".to_string(),
+            ip_range: "AcKd".to_string(),
+            effective_stack: 10.0,
+            starting_pot: 10.0,
+            raise_cap: 0,
+            ..SolveConfig::default()
+        };
+        let mut zsolver = Solver::new(NlheGame::new(&zcfg).unwrap());
+        zsolver.run(10, &DcfrParams::default(), 0, |_, _, _| {});
+        let zview = SolutionView::new(Solution::from_solver(&zsolver, 0.0)).unwrap();
+        for seed in 1..=10u64 {
+            let dealt = zview.drill_spot(&DrillFilter { node: Some(0), ..DrillFilter::default() }, seed).unwrap();
+            assert_ne!(dealt.cards, "AcAd");
+            assert_ne!(dealt.cards, "AdAc");
+            assert!(dealt.actions.iter().all(|a| a.ev.is_finite()));
+        }
+        assert!(zview
+            .drill_spot(&DrillFilter { node: Some(0), combo: Some("AcAd".into()), ..DrillFilter::default() }, 1)
+            .is_err());
     }
 }

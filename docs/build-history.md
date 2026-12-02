@@ -14,6 +14,14 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.3`)
+
+**2026-12-02 · Built Side-by-Side Comparison Workspace, Delta Grid, 1-click Compare Variant, and automatic ChipEV vs Tournament ICM companion solving (`P3.3`).**
+- **Engine & API (`engine/src/{tree,query}.rs`, `server/src/routes/solutions.rs`):** Added `GameTree::step_token`, `SolutionView::resolve_line_best` (mapping canonical action + chance-card lines with deepest-common-ancestor fallback when bet-sizing trees diverge), `TournamentMetaView.seat_equities`, and `GET /api/v1/solutions/{id}/resolve?line=...` (documented in `docs/api.md`, tested in `engine` and `server/tests/api.rs`).
+- **Compare Studio & ICM Analysis (`/compare`, `DeltaGrid`, `ComboDeltaInspector`, `IcmComparisonPanel`, `web/src/lib/solver/compare.ts`):** Built synchronized A vs B Side-by-Side grids, linked breadcrumb & 52-card runout navigation (with graceful divergence banners), 13×13 **Delta Grid** (`Δ Freq` per aligned action / Total Bet-Raise / Max |Δ|, `Δ EV` chips & `% pot` when units match, `Δ Equity`, refusing to subtract incompatible `bb` vs `cste`), per-combo 4-color suit delta inspector, and full `N×N` **Pairwise Bubble-Factor Matrix** with required equity/risk-premium shifts and measured NashConv vs ChipEV equilibrium.
+- **1-Click Flows & Accessibility (`+page.svelte`, `/setup`, `/library`, `kit.css`):** Wired **Compare Variant** and **Compare vs Parent** from Workbench and Library, automatic 2-step **ICM + ChipEV Companion** solving in `/setup` (plus 1-click companion launch from Workbench/Compare), and eliminated button variant-swap contrast transition dips on `.fp-btn`.
+- **Verification & Live Deploy:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 225/225 Rust workspace release tests with PostgreSQL 18, 33/33 Vitest, strict CSP static build (0 svelte-check errors/warnings), and 31/31 Playwright Chromium desktop+phone E2E tests (`e2e/compare.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations). Deployed `ebe0837` live to `https://feltprep.com` (`deploy/smoke.sh` ok, `feltprep-api.service` `8.1M` RSS, `15/15` 5-browser `pnpm e2e:live` green, `/resolve` & `/compare` `200`, sibling sites `200`), 5-browser CI green (`46990074784`), and archived `P3.3`. Next: **`P3.4` · Hand-Category Breakdown, Range-vs-Range Equity Distribution, and Blocker Inspector**.
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.2`)
 
 **2026-12-02 · Built Interactive Node Locking studio, instant Max-Exploit Best Response, linked locked re-solves, and spot-fingerprint provenance (`P3.2`); archived `P3.1`.**
