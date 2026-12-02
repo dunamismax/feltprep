@@ -104,10 +104,11 @@ build)
         [[ -f web/build/$built ]] || die "web/build is missing $built"
     done
 
-    # 1b. Build native Rust feltprep-api release binary (shared cargo target cache for speed)
+    # 1b. Build native Rust feltprep-api release binary (shared cargo target cache for speed).
+    # Do not bake commit SHA into the binary: feltprep-api reads ./REVISION at startup,
+    # keeping bin/feltprep-api byte-identical across UI-only deploys so active solves stay up.
     mkdir -p "$CARGO_CACHE"
     export CARGO_TARGET_DIR="$CARGO_CACHE"
-    export FELTPREP_REVISION="$commit"
     PATH="$HOME/.cargo/bin:/usr/bin:/bin" cargo build --release -p feltprep-server --locked
     [[ -x $CARGO_CACHE/release/feltprep-api ]] || die "missing built feltprep-api binary"
     if [[ ${FELTPREP_DEPLOY_SUITES:-} == always ]]; then
@@ -232,18 +233,10 @@ activate)
     step "5. switch current release (restart API only if backend changed)"
     unit_file=/etc/systemd/system/$UNIT.service
     restart_reason=
-    if ! cmp -s "$release/deploy/$UNIT.service" "$unit_file"; then
-        systemd-analyze verify "$release/deploy/$UNIT.service"
-        install -m 0644 "$release/deploy/$UNIT.service" "$unit_file"
-        systemctl daemon-reload
-        echo "installed $unit_file"
-        restart_reason="unit changed"
-    fi
-
     api_pid=$(systemctl show -p MainPID --value "$UNIT.service" 2>/dev/null || echo 0)
     api_from=
     if [[ ! $api_pid =~ ^[1-9][0-9]*$ ]]; then
-        restart_reason=${restart_reason:-"service not running"}
+        restart_reason="service not running"
     else
         api_from=$(readlink "/proc/$api_pid/cwd" 2>/dev/null || true)
         if [[ -z $api_from || ! -f $api_from/bin/feltprep-api ]] ||
@@ -256,8 +249,17 @@ activate)
         fi
     fi
 
+    # Flip current before systemd-analyze verify so ExecStart=/srv/feltprep.com/current/bin/feltprep-api exists on first boot.
     ln -sfn "$release" "$RELEASES/current.next"
     mv -Tf "$RELEASES/current.next" "$RELEASES/current"
+
+    if ! cmp -s "$release/deploy/$UNIT.service" "$unit_file"; then
+        systemd-analyze verify "$release/deploy/$UNIT.service"
+        install -m 0644 "$release/deploy/$UNIT.service" "$unit_file"
+        systemctl daemon-reload
+        echo "installed $unit_file"
+        restart_reason=${restart_reason:-"unit changed"}
+    fi
     systemctl enable --quiet "$UNIT.service"
 
     expected_api_rev=
