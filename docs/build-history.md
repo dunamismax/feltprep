@@ -14,6 +14,16 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Step archived from BUILD.md on 2026-12-02 (`P3.4`)
+
+- [x] **P3.4 · Hand-Category Breakdown, Range-vs-Range Equity Distribution, and Blocker Inspector** · Depends on: P2.5
+  - [x] Add a **Hand Category Breakdown** panel (powered by `engine::query` hand/draw classification) bucketing both OOP and IP ranges into Made Hands (Straight Flush → High Card / Air, distinguishing Overpair, Top Pair, Middle Pair, Weak Pair) and Draws (Combo Draw, Flush Draw, OESD, Gutshot, Backdoor FD) with stacked action-frequency bars per bucket and click-to-filter on the 13×13 grid.
+  - [x] Add a **Range-vs-Range Equity Distribution** SVG chart (cumulative/sorted equity curve comparing OOP vs IP nut advantage and range polarity) and an **Equity vs EQR** scatter/summary view highlighting hands that over-realize or under-realize equity.
+  - [x] Add a dedicated **Blocker Impact Inspector** showing how holding a selected combo (or any single card of the deck) shifts the opponent's aggregate fold/call/bet/raise frequencies at the current node, plus a ranked "Top Blocker / Unblocker" list for the hero's range.
+  Evidence (2026-12-02): Added `CategoryBucketView.eqr` and `SolutionView::node_blocker_impact` (`O(M*A + N*A)` exact `f64` inclusion-exclusion verified against brute-force in `engine/src/query.rs`), `GET /api/v1/solutions/{id}/nodes/{node}/blockers` (`server/src/routes/solutions.rs`, documented in `docs/api.md`), pure analytics math (`web/src/lib/solver/analytics.ts`), `HandCategoryPanel`, `EquityDistributionPanel`, `BlockerInspectorPanel`, and 13×13 grid category click-to-filter (`StrategyGrid.svelte`). Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 226/226 Rust workspace release tests with PostgreSQL 18, 37/37 Vitest (`analytics.spec.ts` + full suite), strict CSP static build, and 37/37 Chromium desktop+phone Playwright E2E tests (`e2e/analytics.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations).
+  Deployed: Live at `https://feltprep.com` (`20788c3`, `deploy/smoke.sh https://feltprep.com` ok, `feltprep-api.service` active `7.9M` RSS, `15/15` 5-browser `pnpm e2e:live` green, `/blockers` `200`, sibling sites `200`).
+  CI: green on `20788c3` (run `46994818589` — Rust, Web, and all 5 Playwright browsers passed).
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.1`)
 
 **2026-12-02 · Built Studio Range Editor with drag painting, suit-level combo popover, and searchable preflop preset library (`P3.1`).**
