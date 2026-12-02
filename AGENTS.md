@@ -40,7 +40,7 @@ These settled decisions (the `D-n` table in [BUILD.md](BUILD.md#settled-decision
 - **Upstream lineage and license compliance** (D-7). Rooted at an independent snapshot of `ucsandman/postflop@5fc7ee3` (MIT) and accompanied by `MatthewPDingle/GTOpen@5983432` under `reference/gtopen/` (Apache-2.0) as an independent cross-check oracle and feature reference.
 - **Shared-host citizenship on `ubuntu-vm`** (D-8). Hard RAM limits, bounded threads, and serialized solving ensure FeltPrep never starves or OOMs sibling sites (`rivermindpoker.com`, `hollerkey.com`, `fieldcadence.app`).
 - **Deterministic parallelism and regression fingerprints** (D-9). Keep `engine/tests/fingerprint.rs` green and thread-count determinism intact; justify and re-pin intentional algorithmic improvements only with measured exploitability and GTOpen cross-check evidence.
-- **Zero third-party tracking** (D-10) and **measure over assume** (D-12).
+- **Zero third-party tracking** (D-10), **measure over assume** (D-12), and **primary Rust poker focus** (D-16: FeltPrep is the owner's flagship Rust poker solver and active engineering priority after RiverMind Poker's Phase 9 R&D stopped under RiverMind `D-33`, with optional post-1.0 integration back into RiverMind tracked at `P7.6`).
 
 ## 2. Session workflow
 

@@ -14,6 +14,14 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.2`)
+
+**2026-12-02 · Built Interactive Node Locking studio, instant Max-Exploit Best Response, linked locked re-solves, and spot-fingerprint provenance (`P3.2`); archived `P3.1`.**
+- **Engine & API (`engine/src/fit.rs`, `engine/src/query.rs`, `server/src/routes/{solutions,solves}.rs`):** Added `LockSpreadMode` (`direct`, `proportional`, `least_ev_loss`, `least_exploitable` with BR-guided minimax updates; Apache-2.0 §4 attribution to `MatthewPDingle/GTOpen@5983432`), `SolutionView::{node_line,fit_lock,max_exploit_report}`, `POST /api/v1/solutions/{id}/{exploit,lock-fit}` (`Entitled`-gated + `Compute` rate-limited per `D-5`/`D-14`), and optional `parent_solution_id` / `title` on `POST /api/v1/solves` so locked re-solves save as linked child solutions in JSON v2/v3 format.
+- **Workbench Lock Studio & Provenance (`NodeLockStudio.svelte`, `web/src/lib/solver/locks.ts`):** Added inline combo targeting (Entire Range, click-to-toggle 13×13 Selected Cells, Hand Category, Suit filters, single combo), linked frequency sliders summing to 100% (with pin toggles & Undo/Redo/Clear), live pending-lock & Max-Exploit Best Response 13×13 grid previews, lock badges across breadcrumbs/header/library, and strict `computeSpotFingerprint` provenance flagging & excluding stale locks on any spot geometry edit in `/setup` (`ERRORS.md` #3). Also stabilized `.fp-hover-strip` height so hovering between 1-action and multi-action hands never jitters the 13×13 grid.
+- **Verification:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 221/221 Rust workspace release tests with PostgreSQL 18, 29/29 Vitest (`locks.spec.ts` + full suite), strict CSP static build, and 27/27 Playwright Chromium desktop+phone E2E tests (`e2e/node-locking.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations).
+- **Live deploy, CI & next:** Deployed `ad33fec` live to `https://feltprep.com` (`deploy/smoke.sh` ok, `feltprep-api.service` active `8.6M` RSS, `6/6` `pnpm e2e:live` green, unauth `/exploit` & `/lock-fit` `401`, sibling sites `200`) with 100% green 5-browser CI (`46984624012`); archived `P3.1` & `P3.2` to `docs/build-history.md`. Next: **`P3.3` · Side-by-Side Comparison Workspace (ranges, sizings, locks, and ChipEV vs ICM)**.
+
 ### Step archived from BUILD.md on 2026-12-02 (`P3.4`)
 
 - [x] **P3.4 · Hand-Category Breakdown, Range-vs-Range Equity Distribution, and Blocker Inspector** · Depends on: P2.5
