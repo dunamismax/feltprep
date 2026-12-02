@@ -208,6 +208,12 @@ Requires `Entitled`. Body: `{ "title"?: string, "notes"?: string, "tags"?: strin
 
 Requires `Entitled`. Refuses bundled featured examples with `403 featured_read_only`. Deletes the PostgreSQL row, evicts the `SolutionView` from the LRU cache, removes `solutions/{id}.fpsol` and `checkpoints/{id}.fpckpt`, and returns `204 No Content`.
 
+### `GET /api/v1/solutions/{id}/resolve?line=<canonical_line>`
+
+Resolves a canonical comma-separated action and chance-card line (for example `""`, `"check,bet:4.12"`, or `"check,check,Ah"`) against the solution's deterministic tree. Used by synchronized Compare mode to map nodes across solutions with identical or divergent bet sizings.
+
+Returns `ResolvedLineView`: `requested_line`, `resolved_line`, `node` (exact match or deepest common ancestor), `matched`, `matched_steps`, `total_steps`, and optional `mismatch_step`, `mismatch_token`, `mismatch_reason`.
+
 ### `GET /api/v1/solutions/{id}/nodes/{node}`
 
 Query: optional `player=0|1` (defaults to the acting player at decision nodes, `0` otherwise). Returns `NodeSnapshot`:

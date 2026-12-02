@@ -12,6 +12,7 @@
 
 	const homeHref = resolve('/');
 	const setupHref = resolve('/setup');
+	const compareHref = resolve('/compare');
 	const libraryHref = resolve('/library');
 	const pricingHref = resolve('/pricing');
 	const styleHref = resolve('/style');
@@ -21,7 +22,11 @@
 		void appSession.ensureLoaded();
 	});
 
-	const isWideRoute = $derived(page.url.pathname === '/' || page.url.pathname.startsWith('/setup'));
+	const isWideRoute = $derived(
+		page.url.pathname === '/' ||
+			page.url.pathname.startsWith('/setup') ||
+			page.url.pathname.startsWith('/compare')
+	);
 	const pillStatus = $derived.by(() => {
 		if (appSession.isOwner) return { label: 'Super Admin', cls: '' };
 		const st = appSession.auth?.subscription?.status;
@@ -54,6 +59,13 @@
 				aria-current={page.url.pathname.startsWith('/setup') ? 'page' : undefined}
 			>
 				New Spot
+			</a>
+			<a
+				class="fp-nav-link"
+				href={compareHref}
+				aria-current={page.url.pathname.startsWith('/compare') ? 'page' : undefined}
+			>
+				Compare
 			</a>
 			<a
 				class="fp-nav-link"

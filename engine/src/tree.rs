@@ -319,6 +319,14 @@ impl GameTree {
         Ok(node)
     }
 
+    /// Resolves one canonical step token (action or dealt card) from `node`.
+    pub fn step_token(&self, node: u32, tok: &str) -> Result<u32, String> {
+        if node as usize >= self.nodes.len() {
+            return Err(format!("node {node} out of range ({} nodes)", self.nodes.len()));
+        }
+        self.step(node, tok)
+    }
+
     /// One step of [`GameTree::resolve_line`].
     fn step(&self, node: u32, tok: &str) -> Result<u32, String> {
         match &self.nodes[node as usize].kind {

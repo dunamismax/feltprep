@@ -71,7 +71,7 @@ test.describe('Live production checks (feltprep.com)', () => {
 		expect(oauthLocation).toContain('https://accounts.google.com/o/oauth2/v2/auth');
 		expect(oauthLocation).toContain('code_challenge_method=S256');
 
-		for (const route of ['/setup', '/library', '/pricing', '/style']) {
+		for (const route of ['/setup', '/compare', '/library', '/pricing', '/style']) {
 			const res = await page.goto(route, { waitUntil: 'networkidle' });
 			expect(res?.status(), `${route} status`).toBe(200);
 		}

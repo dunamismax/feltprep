@@ -580,8 +580,25 @@ pub struct TournamentMetaView {
     pub stacks: Vec<f64>,
     pub payouts: Vec<f64>,
     pub seats: [usize; 2],
+    /// Exact Malmuth-Harville root tournament equity (`$`) per seat.
+    pub seat_equities: Vec<f64>,
     /// Pairwise bubble-factor matrix `m[hero][villain]`, with `None` where non-finite.
     pub bubble_factors: Vec<Vec<Option<f64>>>,
+}
+
+/// Result of resolving a canonical comma-separated line against a solution's game tree,
+/// falling back gracefully to the deepest common prefix when two trees diverge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedLineView {
+    pub requested_line: String,
+    pub resolved_line: String,
+    pub node: u32,
+    pub matched: bool,
+    pub matched_steps: usize,
+    pub total_steps: usize,
+    pub mismatch_step: Option<usize>,
+    pub mismatch_token: Option<String>,
+    pub mismatch_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -949,6 +966,7 @@ pub struct SolutionView {
     game: NlheGame,
     by_node: HashMap<u32, usize>,
     parents: Vec<Option<(u32, Edge)>>,
+    seat_equities: Option<Vec<f64>>,
     bubble_factors: Option<Vec<Vec<f64>>>,
 }
 
@@ -1005,11 +1023,15 @@ impl SolutionView {
             }
         }
 
-        let bubble_factors = game
-            .icm_base_stacks()
-            .map(|base| icm::bubble_factors(base, &sol.config.tournament.as_ref().expect("icm").payouts));
+        let (seat_equities, bubble_factors) = match game.icm_base_stacks() {
+            Some(base) => {
+                let payouts = &sol.config.tournament.as_ref().expect("icm").payouts;
+                (Some(icm::equity(base, payouts)), Some(icm::bubble_factors(base, payouts)))
+            }
+            None => (None, None),
+        };
 
-        Ok(SolutionView { sol, game, by_node, parents, bubble_factors })
+        Ok(SolutionView { sol, game, by_node, parents, seat_equities, bubble_factors })
     }
 
     pub fn solution(&self) -> &Solution {
@@ -1091,6 +1113,7 @@ impl SolutionView {
                 stacks: t.stacks.clone(),
                 payouts: t.payouts.clone(),
                 seats: t.seats,
+                seat_equities: self.seat_equities.clone().expect("an ICM solve has precomputed seat equities"),
                 bubble_factors: bf,
             }
         });
@@ -1144,6 +1167,77 @@ impl SolutionView {
             }
         }
         Ok(tokens.join(","))
+    }
+
+    /// Resolves a canonical comma-separated line against this tree, stopping at the deepest
+    /// common ancestor when a step does not exist (for example when comparing two trees with
+    /// different bet sizings).
+    pub fn resolve_line_best(&self, line: &str) -> ResolvedLineView {
+        let trimmed = line.trim();
+        let tree = self.game.tree();
+        if trimmed.is_empty() {
+            return ResolvedLineView {
+                requested_line: String::new(),
+                resolved_line: String::new(),
+                node: tree.root(),
+                matched: true,
+                matched_steps: 0,
+                total_steps: 0,
+                mismatch_step: None,
+                mismatch_token: None,
+                mismatch_reason: None,
+            };
+        }
+
+        let tokens: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        let total_steps = tokens.len();
+        let mut cur = tree.root();
+        for (idx, &tok) in tokens.iter().enumerate() {
+            if tok.is_empty() {
+                let resolved_line = self.node_line(cur).unwrap_or_default();
+                return ResolvedLineView {
+                    requested_line: trimmed.to_string(),
+                    resolved_line,
+                    node: cur,
+                    matched: false,
+                    matched_steps: idx,
+                    total_steps,
+                    mismatch_step: Some(idx),
+                    mismatch_token: Some(String::new()),
+                    mismatch_reason: Some(format!("step {} is empty", idx + 1)),
+                };
+            }
+            match tree.step_token(cur, tok) {
+                Ok(child) => cur = child,
+                Err(reason) => {
+                    let resolved_line = self.node_line(cur).unwrap_or_default();
+                    return ResolvedLineView {
+                        requested_line: trimmed.to_string(),
+                        resolved_line,
+                        node: cur,
+                        matched: false,
+                        matched_steps: idx,
+                        total_steps,
+                        mismatch_step: Some(idx),
+                        mismatch_token: Some(tok.to_string()),
+                        mismatch_reason: Some(reason),
+                    };
+                }
+            }
+        }
+
+        let resolved_line = self.node_line(cur).unwrap_or_default();
+        ResolvedLineView {
+            requested_line: trimmed.to_string(),
+            resolved_line,
+            node: cur,
+            matched: true,
+            matched_steps: total_steps,
+            total_steps,
+            mismatch_step: None,
+            mismatch_token: None,
+            mismatch_reason: None,
+        }
     }
 
     /// Returns full metadata for node `id`.
@@ -3190,5 +3284,63 @@ mod tests {
             assert_eq!(sub_fit.strategy[i], base[i], "unselected combo {i} action 0 mutated");
             assert_eq!(sub_fit.strategy[nc + i], base[nc + i], "unselected combo {i} action 1 mutated");
         }
+    }
+
+    #[test]
+    fn resolve_line_best_handles_exact_cross_street_and_partial_prefix_divergence() {
+        let cfg = turn_cfg();
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(20, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.01)).unwrap();
+
+        let root = view.resolve_line_best("");
+        assert!(root.matched);
+        assert_eq!(root.node, 0);
+        assert_eq!(root.matched_steps, 0);
+        assert_eq!(root.total_steps, 0);
+
+        // Exact cross-street line including a chance card
+        let river_node = view.tree().resolve_line("check,check,2c").unwrap();
+        let exact = view.resolve_line_best("check,check,2c");
+        assert!(exact.matched);
+        assert_eq!(exact.node, river_node);
+        assert_eq!(exact.resolved_line, "check,check,2c");
+        assert_eq!(exact.matched_steps, 3);
+        assert_eq!(exact.total_steps, 3);
+        assert!(exact.mismatch_reason.is_none());
+
+        // Divergent sizing after a shared prefix ("check,bet:999,call"): stops cleanly at "check"
+        let check_node = view.tree().resolve_line("check").unwrap();
+        let partial = view.resolve_line_best("check,bet:999,call");
+        assert!(!partial.matched);
+        assert_eq!(partial.node, check_node);
+        assert_eq!(partial.resolved_line, "check");
+        assert_eq!(partial.matched_steps, 1);
+        assert_eq!(partial.total_steps, 3);
+        assert_eq!(partial.mismatch_step, Some(1));
+        assert_eq!(partial.mismatch_token.as_deref(), Some("bet:999"));
+        assert!(partial.mismatch_reason.is_some());
+    }
+
+    #[test]
+    fn tournament_meta_includes_exact_seat_equities_and_asymmetric_bubble_factors() {
+        let mut cfg = river_cfg();
+        cfg.effective_stack = 15.0;
+        cfg.tournament = Some(crate::config::Tournament {
+            stacks: vec![45.0, 15.0, 15.0, 15.0],
+            payouts: vec![50.0, 30.0, 20.0],
+            seats: [0, 1],
+        });
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(30, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.01)).unwrap();
+        let meta = view.meta();
+        let t = meta.tournament.expect("tournament meta present");
+        assert_eq!(t.seat_equities.len(), 4);
+        let sum: f64 = t.seat_equities.iter().sum();
+        assert!((sum - 100.0).abs() < 1e-6, "seat equities must sum to prize pool, got {sum}");
+        let bf_oop = t.bubble_factors[0][1].unwrap();
+        let bf_ip = t.bubble_factors[1][0].unwrap();
+        assert!(bf_ip > bf_oop, "covered seat IP ({bf_ip}) must face higher BF than covering OOP ({bf_oop})");
     }
 }

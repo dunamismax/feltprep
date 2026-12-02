@@ -56,10 +56,35 @@
 	let deletingId = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
 
+	// Quick 2-spot compare selection
+	let compareAnchor = $state<SolutionSummary | null>(null);
+
 	let filterTimer: ReturnType<typeof setTimeout> | null = null;
 	let listAbort: AbortController | null = null;
 
 	const setupHref = resolve('/setup');
+	const compareHref = resolve('/compare');
+
+	function openCompare(idA: string, idB: string): void {
+		const target = `${compareHref}?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(target);
+	}
+
+	function handlePickCompare(sol: SolutionSummary): void {
+		if (!compareAnchor) {
+			compareAnchor = sol;
+			return;
+		}
+		if (compareAnchor.id === sol.id) {
+			compareAnchor = null;
+			return;
+		}
+		const a = compareAnchor.slug ?? compareAnchor.id;
+		const b = sol.slug ?? sol.id;
+		compareAnchor = null;
+		openCompare(a, b);
+	}
 
 	async function fetchLibrary(): Promise<void> {
 		listAbort?.abort();
@@ -399,6 +424,27 @@
 		<div class="fp-alert fp-alert-error" role="alert">{actionError}</div>
 	{/if}
 
+	{#if compareAnchor}
+		<div
+			class="fp-alert fp-alert-ok flex flex-wrap items-center justify-between gap-2"
+			role="status"
+		>
+			<span>
+				Compare Slot A selected: <strong>{compareAnchor.title}</strong> ({compareAnchor.board}) —
+				click <strong>Compare as B</strong> on any second solution.
+			</span>
+			<button
+				type="button"
+				class="fp-btn fp-btn-ghost fp-btn-sm"
+				onclick={() => {
+					compareAnchor = null;
+				}}
+			>
+				Clear Selection
+			</button>
+		</div>
+	{/if}
+
 	<!-- Solutions List -->
 	<section aria-label="Saved and curated solutions">
 		<div class="flex items-center justify-between gap-2 mb-3">
@@ -535,6 +581,28 @@
 							>
 								Open Study
 							</button>
+							<button
+								type="button"
+								class="fp-btn fp-btn-secondary fp-btn-sm"
+								onclick={() => handlePickCompare(sol)}
+							>
+								{#if compareAnchor?.id === sol.id}
+									Selected (A)
+								{:else if compareAnchor}
+									Compare as B
+								{:else}
+									Compare
+								{/if}
+							</button>
+							{#if sol.parent_solution_id}
+								<button
+									type="button"
+									class="fp-btn fp-btn-secondary fp-btn-sm"
+									onclick={() => openCompare(sol.parent_solution_id!, sol.id)}
+								>
+									Compare vs Parent
+								</button>
+							{/if}
 							<button
 								type="button"
 								class="fp-btn fp-btn-secondary fp-btn-sm"

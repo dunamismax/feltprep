@@ -27,6 +27,7 @@ import type {
 	PortalResponse,
 	PreflightRequest,
 	PreflightResponse,
+	ResolvedLineView,
 	ResumeRequest,
 	RunoutMatrix,
 	SolutionDetail,
@@ -236,6 +237,18 @@ export async function importSolution(
 		body: bytes
 	});
 	return parseJsonOrThrow<SolutionSummary>(res);
+}
+
+export function resolveSolutionLine(
+	solutionId: string,
+	line: string,
+	signal?: AbortSignal
+): Promise<ResolvedLineView> {
+	const qs = line ? `?line=${encodeURIComponent(line)}` : '';
+	return apiGet<ResolvedLineView>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/resolve${qs}`,
+		signal
+	);
 }
 
 export function getNodeSnapshot(

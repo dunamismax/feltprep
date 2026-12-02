@@ -297,10 +297,7 @@ a:hover {
 	font-weight: 700;
 	cursor: pointer;
 	border: 1px solid transparent;
-	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		color 140ms ease;
+	transition: border-color 140ms ease;
 }
 
 .fp-btn-primary {
@@ -2233,4 +2230,161 @@ a:hover {
 	gap: 0.35rem 0.75rem;
 	font-size: 0.75rem;
 	color: var(--color-ink-secondary);
+}
+
+/* Side-by-Side Compare Workspace & Tournament ICM Bubble-Factor Matrix (P3.3) */
+.fp-playing-card-xs {
+	width: 1.75rem;
+	height: auto;
+}
+
+.fp-compare-pickers {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.75rem;
+}
+
+@media (max-width: 720px) {
+	.fp-compare-pickers {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.fp-compare-summary-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.75rem;
+}
+
+@media (max-width: 900px) {
+	.fp-compare-summary-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.fp-compare-grids {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1rem;
+	align-items: start;
+}
+
+@media (max-width: 1120px) {
+	.fp-compare-grids {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.fp-compare-combo-row {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	padding: 0.55rem 0.65rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-elevated);
+	border: 1px solid var(--color-border-subtle);
+	color: var(--color-ink-primary);
+}
+
+.fp-table-wrap {
+	width: 100%;
+	overflow-x: auto;
+	border-radius: 0.5rem;
+	border: 1px solid var(--color-border-subtle);
+	background-color: var(--color-canvas);
+}
+
+.fp-action-shift-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.8125rem;
+}
+
+.fp-action-shift-table th,
+.fp-action-shift-table td {
+	padding: 0.45rem 0.65rem;
+	text-align: right;
+	border-bottom: 1px solid var(--color-border-subtle);
+	white-space: nowrap;
+}
+
+.fp-action-shift-table th:first-child,
+.fp-action-shift-table td:first-child {
+	text-align: left;
+}
+
+.fp-action-shift-table th {
+	background-color: var(--color-surface);
+	color: var(--color-ink-secondary);
+	font-size: 0.75rem;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.fp-action-shift-table tbody tr:last-child td {
+	border-bottom: none;
+}
+
+.fp-compare-row-highlight {
+	background-color: var(--color-elevated);
+}
+
+.fp-compare-bar-cell {
+	width: 9rem;
+	min-width: 7rem;
+}
+
+.fp-compare-dual-bar {
+	display: block;
+	width: 100%;
+	height: 0.875rem;
+}
+
+.fp-icm-panel {
+	border-color: var(--color-border-strong);
+}
+
+.fp-icm-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+	gap: 0.65rem;
+}
+
+.fp-bf-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.8125rem;
+}
+
+.fp-bf-table th,
+.fp-bf-table td {
+	padding: 0.45rem 0.55rem;
+	text-align: center;
+	border: 1px solid var(--color-border-subtle);
+	white-space: nowrap;
+}
+
+.fp-bf-table th {
+	background-color: var(--color-surface);
+	color: var(--color-ink-secondary);
+	font-weight: 700;
+}
+
+.fp-bf-table th:first-child {
+	text-align: left;
+}
+
+.fp-bf-in-hand-head {
+	background-color: var(--color-elevated);
+	color: var(--color-border-focus);
+}
+
+.fp-bf-diag {
+	background-color: var(--color-canvas);
+	color: var(--color-ink-muted);
+}
+
+.fp-bf-matchup {
+	background-color: var(--color-elevated);
+	box-shadow: inset 0 0 0 1px var(--color-border-focus);
 }

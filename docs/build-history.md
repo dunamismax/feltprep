@@ -14,6 +14,14 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P2.6`)
+
+**2026-12-02 · Recorded Stripe Live Mode activation, committed `deploy/set-stripe-keys.sh`, and cleaned up Test Mode DB state (`P2.6`).**
+- **Stripe Live Mode active:** Confirmed Live Mode credentials (`rk_live_*`, live webhook signing secret, monthly `price_1UiK7PK36EOFDbeoWzir4oYk`, annual `price_1UiK7PK36EOFDbeoY8wIuZZl`) installed in root-only `/etc/web-apps/feltprep/api.env` (`api.env.bak-20261202T203835Z`) with `feltprep-api.service` active on `c591628` (`CI:` green) and `deploy/smoke.sh https://feltprep.com` ok.
+- **Database cleanup:** Cleared stale Stripe Test Mode IDs (`cus_VjnO9UPOWnKri3`, `sub_1UiJp3GgEy1iIgxiPw7Xyua5`, `price_1UiJb3GgEy1iIgxiPm1ZtqxG`) on `graceandfootnotes@gmail.com` in `app.subscriptions` (reset to `status='none'`, `NULL` Stripe IDs) so Live Mode Checkout creates a fresh live customer cleanly.
+- **Repo cleanup:** Lint-checked (`shellcheck`) and committed `deploy/set-stripe-keys.sh`, updated `BUILD.md` `Now`/`P2.6` records, and rotated the older `P2.5` launch handoff to `docs/build-history.md`.
+- **Next:** Ready to start **Phase 3 (`P3.1` · Studio Range Editor)** (or tick/archive `P2.5` & `P2.6` after an optional live owner-account solve and live-card check).
+
 ### Step archived from BUILD.md on 2026-12-02 (`P3.2`)
 
 - [x] **P3.2 · Interactive Node Locking and instant Max-Exploit Best Response** · Depends on: P3.1

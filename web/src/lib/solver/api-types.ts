@@ -332,7 +332,20 @@ export interface TournamentMetaView {
 	stacks: number[];
 	payouts: number[];
 	seats: [number, number];
+	seat_equities?: number[];
 	bubble_factors: (number | null)[][];
+}
+
+export interface ResolvedLineView {
+	requested_line: string;
+	resolved_line: string;
+	node: number;
+	matched: boolean;
+	matched_steps: number;
+	total_steps: number;
+	mismatch_step: number | null;
+	mismatch_token: string | null;
+	mismatch_reason: string | null;
 }
 
 export interface SolutionMetaView {

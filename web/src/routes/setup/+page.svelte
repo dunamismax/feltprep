@@ -27,6 +27,7 @@
 		TournamentConfig
 	} from '#lib/solver/api-types.ts';
 	import { formatBytes, playerLabel, streetLabel } from '#lib/solver/grid.ts';
+	import { buildChipEvCompanionConfig } from '#lib/solver/compare.ts';
 	import { validateTournamentConfig } from '#lib/solver/icm.ts';
 	import { computeSpotFingerprint } from '#lib/solver/locks.ts';
 	import { parseRangePreview } from '#lib/solver/range.ts';
@@ -71,6 +72,7 @@
 	let icmPayoutsText = $state('50, 30, 20');
 	let icmOopSeat = $state(1);
 	let icmIpSeat = $state(3);
+	let autoChipEvCompanion = $state(true);
 
 	// Advanced tree & solver parameters
 	let allinThreshold = $state(67);
@@ -96,6 +98,12 @@
 	let stagedLocks = $state<NodeLockConfig[]>([]);
 	let locksOriginFingerprint = $state<string | null>(null);
 	let parentSolutionId = $state<string | null>(null);
+	let compareWithSolutionId = $state<string | null>(null);
+	let compareSourceTitle = $state<string | null>(null);
+	let companionPhase = $state<'idle' | 'solving-icm' | 'solving-chipev'>('idle');
+	let completedIcmSolutionId = $state<string | null>(null);
+	let pendingChipCompanionConfig: SolveConfig | null = null;
+	let lastHandledJobId: string | null = null;
 	let closeSse: (() => void) | null = null;
 	let cancelPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -308,8 +316,79 @@
 		void goto(target);
 	}
 
+	function openCompareSolutions(idA: string, idB: string): void {
+		const target = `${resolve('/compare')}?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(target);
+	}
+
 	function isTerminalStatus(status: JobView['status']): boolean {
 		return status === 'completed' || status === 'cancelled' || status === 'failed';
+	}
+
+	async function handleJobCompleted(jobId: string, solutionId: string): Promise<void> {
+		if (lastHandledJobId === jobId) return;
+		lastHandledJobId = jobId;
+
+		// Phase 1/2 -> Phase 2/2: ICM spot finished, now automatically solve the ChipEV twin!
+		if (companionPhase === 'solving-icm' && pendingChipCompanionConfig) {
+			completedIcmSolutionId = solutionId;
+			const chipCfg = pendingChipCompanionConfig;
+			pendingChipCompanionConfig = null;
+			companionPhase = 'solving-chipev';
+			closeSse?.();
+			try {
+				const chipJob = await postSolve({
+					config: chipCfg,
+					storage: storageMode,
+					report_every: Math.max(1, Math.round(Number(reportEvery))),
+					parent_solution_id: solutionId,
+					title: `${chipCfg.board} · ChipEV Companion`
+				});
+				activeJob = chipJob;
+				subscribeActiveJob(chipJob);
+			} catch (err) {
+				companionPhase = 'idle';
+				submitError =
+					err instanceof Error
+						? `ICM solve saved, but ChipEV companion could not start: ${err.message}`
+						: 'ICM solve saved, but ChipEV companion could not start.';
+			}
+			return;
+		}
+
+		// Phase 2/2 completed: land directly in ChipEV (A) vs ICM (B) Compare mode!
+		if (companionPhase === 'solving-chipev' && completedIcmSolutionId) {
+			const icmId = completedIcmSolutionId;
+			companionPhase = 'idle';
+			openCompareSolutions(solutionId, icmId);
+			return;
+		}
+
+		// Compare Variant mode: land directly in Side-by-Side Compare (Original A vs Variant B)!
+		if (compareWithSolutionId) {
+			openCompareSolutions(compareWithSolutionId, solutionId);
+			return;
+		}
+
+		openWorkbenchSolution(solutionId);
+	}
+
+	function subscribeActiveJob(job: JobView): void {
+		closeSse?.();
+		closeSse = subscribeJobEvents(job.events_url, {
+			onSnapshot: (snapJob) => {
+				const alreadyTerminal = activeJob && isTerminalStatus(activeJob.status);
+				const incomingTerminal = isTerminalStatus(snapJob.status);
+				if (alreadyTerminal && !incomingTerminal) return;
+				activeJob = snapJob;
+				if (incomingTerminal) cancelling = false;
+				if (snapJob.status === 'completed' && snapJob.result?.solution_id) {
+					void handleJobCompleted(snapJob.id, snapJob.result.solution_id);
+				}
+			},
+			onEvent: applyJobEvent
+		});
 	}
 
 	function applyJobEvent(ev: JobEvent): void {
@@ -345,18 +424,25 @@
 				progress: [...activeJob.progress, pt]
 			};
 		} else if (ev.type === 'completed') {
+			const jid = activeJob.id;
 			activeJob = { ...activeJob, status: 'completed', result: ev.result };
 			cancelling = false;
 			stopCancelPoll();
-			openWorkbenchSolution(ev.result.solution_id);
+			void handleJobCompleted(jid, ev.result.solution_id);
 		} else if (ev.type === 'cancelled') {
 			activeJob = { ...activeJob, status: 'cancelled', result: ev.result };
 			cancelling = false;
 			stopCancelPoll();
+			if (companionPhase === 'solving-icm') {
+				companionPhase = 'idle';
+				pendingChipCompanionConfig = null;
+			}
 		} else if (ev.type === 'failed') {
 			activeJob = { ...activeJob, status: 'failed', error: ev.error };
 			cancelling = false;
 			stopCancelPoll();
+			companionPhase = 'idle';
+			pendingChipCompanionConfig = null;
 		}
 	}
 
@@ -379,36 +465,40 @@
 
 		submitting = true;
 		cancelling = false;
+		lastHandledJobId = null;
+		completedIcmSolutionId = null;
 		closeSse?.();
 		try {
+			const cfg = buildSolveConfig();
+			const wantsIcmCompanion =
+				Boolean(cfg.tournament) && autoChipEvCompanion && !compareWithSolutionId;
+			if (wantsIcmCompanion) {
+				companionPhase = 'solving-icm';
+				pendingChipCompanionConfig = buildChipEvCompanionConfig(cfg);
+			} else {
+				companionPhase = 'idle';
+				pendingChipCompanionConfig = null;
+			}
+
+			const linkedParent =
+				compareWithSolutionId ?? (stagedLocks.length > 0 && !locksStale ? parentSolutionId : null);
+			const customTitle =
+				compareWithSolutionId && compareSourceTitle
+					? `${compareSourceTitle.replace(/\s*\(Variant\)\s*$/i, '').trim()} (Variant)`
+					: undefined;
+
 			const job = await postSolve({
-				config: buildSolveConfig(),
+				config: cfg,
 				storage: storageMode,
 				report_every: Math.max(1, Math.round(Number(reportEvery))),
-				parent_solution_id: stagedLocks.length > 0 && !locksStale ? parentSolutionId : null
+				parent_solution_id: linkedParent,
+				title: customTitle
 			});
 			activeJob = job;
-			closeSse = subscribeJobEvents(job.events_url, {
-				onSnapshot: (snapJob) => {
-					const alreadyTerminal =
-						activeJob &&
-						(activeJob.status === 'completed' ||
-							activeJob.status === 'cancelled' ||
-							activeJob.status === 'failed');
-					const incomingTerminal =
-						snapJob.status === 'completed' ||
-						snapJob.status === 'cancelled' ||
-						snapJob.status === 'failed';
-					if (alreadyTerminal && !incomingTerminal) return;
-					activeJob = snapJob;
-					if (incomingTerminal) cancelling = false;
-					if (snapJob.status === 'completed' && snapJob.result?.solution_id) {
-						openWorkbenchSolution(snapJob.result.solution_id);
-					}
-				},
-				onEvent: applyJobEvent
-			});
+			subscribeActiveJob(job);
 		} catch (err) {
+			companionPhase = 'idle';
+			pendingChipCompanionConfig = null;
 			if (err instanceof ApiClientError && (err.status === 401 || err.status === 402)) {
 				appSession.openSignIn(err.message);
 			} else {
@@ -492,7 +582,11 @@
 					locksOriginFingerprint = null;
 				}
 				parentSolutionId = draft.parentSolutionId ?? null;
-				if (draft.sourceTitle) {
+				compareWithSolutionId = draft.compareWithSolutionId ?? null;
+				compareSourceTitle = draft.sourceTitle ?? null;
+				if (draft.compareWithSolutionId && draft.sourceTitle) {
+					draftNotice = `Compare Variant mode: tweaking "${draft.sourceTitle}". Edit OOP/IP ranges, bet sizings, rake, locks, or ICM — solving will land directly in Side-by-Side Compare.`;
+				} else if (draft.sourceTitle) {
 					draftNotice =
 						stagedLocks.length > 0
 							? `Loaded spot setup with ${stagedLocks.length} node lock(s) from "${draft.sourceTitle}". Editing board, ranges, pot, stacks, or sizings flags locks stale so they are never silently misapplied.`
@@ -538,7 +632,25 @@
 			preflight, and stream live measured exploitability from <code>feltprep-api</code>.
 		</p>
 		{#if draftNotice}
-			<div class="fp-alert fp-alert-ok mt-3" role="status">{draftNotice}</div>
+			<div
+				class="fp-alert fp-alert-ok mt-3 flex flex-wrap items-center justify-between gap-2"
+				role="status"
+			>
+				<span>{draftNotice}</span>
+				{#if compareWithSolutionId}
+					<button
+						type="button"
+						class="fp-btn fp-btn-ghost fp-btn-sm"
+						onclick={() => {
+							compareWithSolutionId = null;
+							compareSourceTitle = null;
+							draftNotice = null;
+						}}
+					>
+						Exit Compare Variant Mode
+					</button>
+				{/if}
+			</div>
 		{/if}
 	</section>
 
@@ -605,6 +717,36 @@
 				{/each}
 			</div>
 		</section>
+	{/if}
+
+	{#if companionPhase !== 'idle' || completedIcmSolutionId}
+		<div
+			class="fp-alert fp-alert-ok flex flex-wrap items-center justify-between gap-2"
+			role="status"
+		>
+			<span>
+				{#if companionPhase === 'solving-icm'}
+					<strong>Step 1 of 2 · Solving Tournament ICM equilibrium</strong> — ChipEV companion will run
+					automatically next and open Side-by-Side Compare.
+				{:else if companionPhase === 'solving-chipev'}
+					<strong>Step 2 of 2 · Solving ChipEV companion</strong> — ICM solve complete; opening ChipEV
+					vs ICM Compare automatically when finished.
+				{:else if completedIcmSolutionId}
+					<strong>ICM solve saved</strong> — open it directly in Workbench or retry the ChipEV companion.
+				{/if}
+			</span>
+			{#if completedIcmSolutionId}
+				<button
+					type="button"
+					class="fp-btn fp-btn-secondary fp-btn-sm"
+					onclick={() => {
+						if (completedIcmSolutionId) openWorkbenchSolution(completedIcmSolutionId);
+					}}
+				>
+					Open ICM Spot Now
+				</button>
+			{/if}
+		</div>
 	{/if}
 
 	{#if activeJob}
@@ -802,6 +944,16 @@
 								Match Effective Stack to Shorter Seat
 							</button>
 						</div>
+
+						{#if !compareWithSolutionId}
+							<label class="fp-help flex items-center gap-2">
+								<input type="checkbox" bind:checked={autoChipEvCompanion} />
+								<span>
+									<strong>Auto-solve ChipEV companion</strong> (same tree &amp; iterations,
+									tournament stripped) and open <strong>ChipEV vs ICM Compare</strong> automatically
+								</span>
+							</label>
+						{/if}
 
 						{#if tournamentParse.error}
 							<div class="fp-alert fp-alert-error" role="alert">{tournamentParse.error}</div>
@@ -1085,6 +1237,10 @@
 						Submitting Solve…
 					{:else if appSession.isHosted && !appSession.canSolve}
 						Sign In &amp; Subscribe to Solve
+					{:else if compareWithSolutionId}
+						Solve Variant &amp; Compare ({storageMode})
+					{:else if icmEnabled && autoChipEvCompanion}
+						Solve ICM + ChipEV Companion ({storageMode})
 					{:else}
 						Solve Spot ({storageMode})
 					{/if}

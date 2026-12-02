@@ -13,7 +13,8 @@ use engine::cards;
 use engine::config::{NodeLock, SolveConfig};
 use engine::fit::LockSpreadMode;
 use engine::query::{
-    LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, RunoutMatrix, SolutionMetaView, SolutionView,
+    LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, ResolvedLineView, RunoutMatrix, SolutionMetaView,
+    SolutionView,
 };
 use engine::range::{self, NUM_COMBOS};
 use engine::solution::Solution;
@@ -169,6 +170,30 @@ fn check_node_and_player(view: &SolutionView, node: u32, player: Option<u8>) -> 
         }
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct ResolveLineQuery {
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
+/// `GET /api/v1/solutions/{id}/resolve?line=...`: resolves a canonical action/runout line
+/// against this solution's tree, returning the exact node ID or deepest common prefix when
+/// two compared trees diverge.
+pub async fn resolve_line(
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Path(id_or_slug): Path<String>,
+    Query(q): Query<ResolveLineQuery>,
+) -> ApiResult<Json<ResolvedLineView>> {
+    let row = store::get_accessible(state.db(), &id_or_slug, viewer).await?;
+    let view = state.cache().get_or_load(row.id).await?;
+    let line = q.line.unwrap_or_default();
+    let resolved = tokio::task::spawn_blocking(move || view.resolve_line_best(&line))
+        .await
+        .map_err(|e| ApiError::internal("resolve line task", e))?;
+    Ok(Json(resolved))
 }
 
 /// `GET /api/v1/solutions/{id}/nodes/{node}`: node metadata, breadcrumb path, combos,

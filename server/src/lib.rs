@@ -57,6 +57,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/solutions/{id}/exploit", post(routes::solutions::exploit))
         .route("/api/v1/solutions/{id}/lock-fit", post(routes::solutions::lock_fit))
         .route("/api/v1/solutions/{id}/export", get(routes::solutions::export))
+        .route("/api/v1/solutions/{id}/resolve", get(routes::solutions::resolve_line))
         .route("/api/v1/solutions/{id}/nodes/{node}", get(routes::solutions::node))
         .route("/api/v1/solutions/{id}/nodes/{node}/analysis", get(routes::solutions::analysis))
         .route("/api/v1/solutions/{id}/nodes/{node}/runouts", get(routes::solutions::runouts))

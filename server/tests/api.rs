@@ -2075,3 +2075,53 @@ async fn hosted_mode_gates_exploit_and_lock_fit_behind_entitlement() {
 
     app.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resolve_line_endpoint_and_icm_companion_meta_work_end_to_end() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    app.seed_featured().await;
+
+    // 1. Exact cross-street line on featured turn example (check -> check -> river card 4d)
+    let ok = app.get("/api/v1/solutions/turn-srp-qjh2h8c/resolve?line=check,check,4d").await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(ok.body["matched"], true);
+    assert_eq!(ok.body["resolved_line"], "check,check,4d");
+    assert_eq!(ok.body["matched_steps"], 3);
+    assert!(ok.body["node"].as_u64().unwrap() > 0);
+
+    // 2. Divergent sizing falls back cleanly to deepest common ancestor ("check")
+    let partial = app.get("/api/v1/solutions/turn-srp-qjh2h8c/resolve?line=check,bet:999,call").await;
+    assert_eq!(partial.status, StatusCode::OK, "{}", partial.body);
+    assert_eq!(partial.body["matched"], false);
+    assert_eq!(partial.body["resolved_line"], "check");
+    assert_eq!(partial.body["matched_steps"], 1);
+    assert_eq!(partial.body["mismatch_token"], "bet:999");
+
+    // 3. Solve a tournament ICM spot and verify seat_equities + pairwise bubble_factors + ChipEV companion link
+    let mut icm_cfg = river_cfg(100);
+    icm_cfg["effective_stack"] = json!(15.0);
+    icm_cfg["tournament"] = json!({
+        "stacks": [45.0, 15.0, 15.0, 15.0],
+        "payouts": [50.0, 30.0, 20.0],
+        "seats": [0, 1]
+    });
+    let r = app.post("/api/v1/solves", json!({ "config": icm_cfg, "report_every": 50 })).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    let job_id = r.body["id"].as_str().unwrap();
+    let events = app.sse(&format!("/api/v1/solves/{job_id}/events"), |_, _| false).await;
+    let icm_sol_id = events.last().unwrap().1["result"]["solution_id"].as_str().unwrap().to_string();
+
+    let icm_detail = app.get(&format!("/api/v1/solutions/{icm_sol_id}")).await;
+    assert_eq!(icm_detail.status, StatusCode::OK, "{}", icm_detail.body);
+    assert_eq!(icm_detail.body["payoff_unit"], "cste");
+    assert_eq!(icm_detail.body["metric"], "nashconv");
+    let seat_eqs = icm_detail.body["meta"]["tournament"]["seat_equities"].as_array().unwrap();
+    assert_eq!(seat_eqs.len(), 4);
+    let eq_sum: f64 = seat_eqs.iter().map(|v| v.as_f64().unwrap()).sum();
+    assert!((eq_sum - 100.0).abs() < 1e-5);
+    let bf_oop = icm_detail.body["meta"]["tournament"]["bubble_factors"][0][1].as_f64().unwrap();
+    let bf_ip = icm_detail.body["meta"]["tournament"]["bubble_factors"][1][0].as_f64().unwrap();
+    assert!(bf_ip > bf_oop);
+
+    app.cleanup().await;
+}

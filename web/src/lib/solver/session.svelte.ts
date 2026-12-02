@@ -12,6 +12,7 @@ export interface SetupDraft {
 	sourceTitle?: string;
 	originSpotFingerprint?: string;
 	parentSolutionId?: string;
+	compareWithSolutionId?: string;
 }
 
 class AppSessionStore {

@@ -5,6 +5,7 @@
 	import { cardAssetPath } from '#lib/art/manifest.ts';
 	import ActionBreadcrumb from '#lib/components/ActionBreadcrumb.svelte';
 	import ComboInspector from '#lib/components/ComboInspector.svelte';
+	import IcmComparisonPanel from '#lib/components/IcmComparisonPanel.svelte';
 	import NodeLockStudio from '#lib/components/NodeLockStudio.svelte';
 	import RunoutExplorer from '#lib/components/RunoutExplorer.svelte';
 	import SolveProgressPanel from '#lib/components/SolveProgressPanel.svelte';
@@ -18,6 +19,7 @@
 		getNodeRunouts,
 		getNodeSnapshot,
 		getSolution,
+		listSolutions,
 		patchSolution,
 		postSolutionExploit,
 		postSolve,
@@ -53,6 +55,7 @@
 		type LockSelectionScope,
 		type PendingNodeLock
 	} from '#lib/solver/locks.ts';
+	import { buildChipEvCompanionConfig } from '#lib/solver/compare.ts';
 	import { appSession } from '#lib/solver/session.svelte.ts';
 
 	const VALID_OVERLAYS: readonly GridOverlay[] = ['strategy', 'ev', 'regret', 'equity', 'eqr'];
@@ -80,11 +83,13 @@
 	let loadingRunouts = $state(false);
 	let errorMessage = $state<string | null>(null);
 
-	// Solve Deeper (resume) & Re-solve with Locks live job state
+	// Solve Deeper (resume), Re-solve with Locks, & ICM ChipEV Companion live job state
 	let resumeJob = $state<JobView | null>(null);
 	let resumeCancelling = $state(false);
 	let resumeError = $state<string | null>(null);
 	let solvingLocked = $state(false);
+	let solvingIcmCompanion = $state(false);
+	let icmCompanionMatchId = $state<string | null>(null);
 	let closeResumeSse: (() => void) | null = null;
 
 	// Interactive Node Lock Studio & Instant Max-Exploit state (P3.2)
@@ -114,7 +119,17 @@
 	let initialized = $state(false);
 
 	const setupHref = resolve('/setup');
+	const compareHref = resolve('/compare');
 	const libraryHref = resolve('/library');
+
+	function openComparePair(idA: string, idB: string, line = ''): void {
+		const pairs = [`a=${encodeURIComponent(idA)}`, `b=${encodeURIComponent(idB)}`];
+		if (line) pairs.push(`line=${encodeURIComponent(line)}`);
+		if (selectedHand) pairs.push(`hand=${encodeURIComponent(selectedHand)}`);
+		const target = `${compareHref}?${pairs.join('&')}`;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(target);
+	}
 
 	function parseUrlParams(search: string) {
 		const sp = new URLSearchParams(search);
@@ -233,7 +248,22 @@
 			editTitle = loaded.title;
 			editTags = loaded.tags.join(', ');
 			editNotes = loaded.notes;
+			icmCompanionMatchId = null;
 			loadingSolution = false;
+
+			if (loaded.payoff_unit === 'cste') {
+				void listSolutions({ board: loaded.board, payoff_unit: 'chips', limit: 25 })
+					.then((res) => {
+						if (detail?.id !== loaded.id) return;
+						const linked =
+							res.items.find((s) => s.parent_solution_id === loaded.id) ??
+							(loaded.parent_solution_id
+								? res.items.find((s) => s.id === loaded.parent_solution_id)
+								: undefined);
+						icmCompanionMatchId = linked?.id ?? null;
+					})
+					.catch(() => {});
+			}
 
 			await loadNode(currentNodeId, {
 				preserveHand: opts.preserveHand ?? false,
@@ -671,6 +701,84 @@
 			parentSolutionId: detail.id
 		});
 		void goto(setupHref);
+	}
+
+	function handleCompareVariant(): void {
+		if (!detail) return;
+		const cfgCopy = JSON.parse(JSON.stringify($state.snapshot(detail.config))) as SolveConfig;
+		appSession.stageSetupDraft({
+			config: cfgCopy,
+			storage: detail.storage_mode,
+			sourceTitle: detail.title,
+			originSpotFingerprint: computeSpotFingerprint(cfgCopy),
+			parentSolutionId: detail.id,
+			compareWithSolutionId: detail.id
+		});
+		void goto(setupHref);
+	}
+
+	async function handleSolveChipEvCompanion(): Promise<void> {
+		if (!detail || detail.payoff_unit !== 'cste') return;
+		if (appSession.isHosted && !appSession.canSolve) {
+			appSession.openSignIn(
+				'Sign in with Google and hold an active subscription to solve a ChipEV companion on feltprep.com.'
+			);
+			return;
+		}
+		const icmId = detail.id;
+		const activeLine = snapshot?.node.line ?? '';
+		resumeError = null;
+		resumeCancelling = false;
+		solvingIcmCompanion = true;
+		closeResumeSse?.();
+		try {
+			const chipCfg = buildChipEvCompanionConfig($state.snapshot(detail.config));
+			const cleanTitle = detail.title.replace(/\s*\(ICM\)\s*$/i, '').trim();
+			const job = await postSolve({
+				config: chipCfg,
+				storage: detail.storage_mode,
+				parent_solution_id: icmId,
+				title: `${cleanTitle} (ChipEV companion)`
+			});
+			resumeJob = job;
+			closeResumeSse = subscribeJobEvents(job.events_url, {
+				onSnapshot: (snapJob) => {
+					const alreadyTerminal = resumeJob && isTerminalStatus(resumeJob.status);
+					const incomingTerminal = isTerminalStatus(snapJob.status);
+					if (alreadyTerminal && !incomingTerminal) return;
+					resumeJob = snapJob;
+					if (incomingTerminal) {
+						resumeCancelling = false;
+						solvingIcmCompanion = false;
+					}
+					if (snapJob.status === 'completed' && snapJob.result?.solution_id) {
+						icmCompanionMatchId = snapJob.result.solution_id;
+						openComparePair(snapJob.result.solution_id, icmId, activeLine);
+					}
+				},
+				onEvent: (ev) => {
+					if (ev.type === 'completed') {
+						solvingIcmCompanion = false;
+						resumeJob = resumeJob ? { ...resumeJob, status: 'completed', result: ev.result } : null;
+						icmCompanionMatchId = ev.result.solution_id;
+						openComparePair(ev.result.solution_id, icmId, activeLine);
+						return;
+					}
+					if (ev.type === 'cancelled' || ev.type === 'failed') {
+						solvingIcmCompanion = false;
+					}
+					applyResumeEvent(ev);
+				}
+			});
+		} catch (err) {
+			solvingIcmCompanion = false;
+			if (err instanceof ApiClientError && (err.status === 401 || err.status === 402)) {
+				appSession.openSignIn(err.message);
+			} else {
+				resumeError =
+					err instanceof Error ? err.message : 'Unable to start ChipEV companion solve.';
+			}
+		}
 	}
 
 	const spotFingerprint = $derived(
@@ -1125,6 +1233,21 @@
 								>
 									← Parent Spot
 								</button>
+								<button
+									type="button"
+									class="fp-badge-link"
+									onclick={() => {
+										if (detail?.parent_solution_id) {
+											openComparePair(
+												detail.parent_solution_id,
+												detail.id,
+												snapshot?.node.line ?? ''
+											);
+										}
+									}}
+								>
+									Compare vs Parent
+								</button>
 							{/if}
 							<span class="fp-help num">
 								{detail.iterations} iters · {detail.node_count.toLocaleString()} nodes
@@ -1160,6 +1283,13 @@
 							Solve Deeper
 						</button>
 					{/if}
+					<button
+						type="button"
+						class="fp-btn fp-btn-secondary fp-btn-sm"
+						onclick={handleCompareVariant}
+					>
+						Compare Variant
+					</button>
 					<button
 						type="button"
 						class="fp-btn fp-btn-secondary fp-btn-sm"
@@ -1385,6 +1515,17 @@
 			</div>
 		</section>
 	{:else if snapshot && detail}
+		{#if detail.payoff_unit === 'cste' && detail.meta.tournament}
+			<IcmComparisonPanel
+				icmDetail={detail}
+				companionMatchId={icmCompanionMatchId}
+				solvingCompanion={solvingIcmCompanion}
+				onSolveCompanion={() => void handleSolveChipEvCompanion()}
+				onOpenCompanionCompare={(chipId, icmId) =>
+					openComparePair(chipId, icmId, snapshot?.node.line ?? '')}
+			/>
+		{/if}
+
 		<div class="fp-studio-grid">
 			<StrategyGrid
 				{snapshot}
