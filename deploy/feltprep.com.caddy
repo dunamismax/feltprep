@@ -98,9 +98,11 @@ feltprep.com {
 			header Cache-Control "no-cache"
 			file_server
 		}
-		header Content-Type "text/plain; charset=utf-8"
-		header Cache-Control "no-store"
-		respond "Not found" 404
+		handle {
+			header Content-Type "text/plain; charset=utf-8"
+			header Cache-Control "no-store"
+			respond "Not found" 404
+		}
 	}
 
 	handle_errors 502 503 504 {

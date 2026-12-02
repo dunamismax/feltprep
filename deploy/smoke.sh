@@ -42,8 +42,12 @@ fetch() {
     fi
     local path=$1
     shift
-    curl -sS --max-time 20 -X "$method" "${local_headers[@]}" "$@" \
-        -D "$work/headers" -o "$work/body" -w '%{http_code}' "$base$path" || echo 000
+    local code
+    : > "$work/headers"
+    : > "$work/body"
+    code=$(curl -sS --max-time 20 -X "$method" "${local_headers[@]}" "$@" \
+        -D "$work/headers" -o "$work/body" -w '%{http_code}' "$base$path") || true
+    printf '%s' "${code:-000}"
 }
 header() { grep -i "^$1:" "$work/headers" | head -n 1 | cut -d: -f2- | tr -d '\r' | sed 's/^ *//'; }
 
