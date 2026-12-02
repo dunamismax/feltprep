@@ -14,6 +14,15 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff moved from BUILD.md on 2026-12-02
+
+**2026-12-02 · Completed Phase 1 (`P1.3` solution library/inspection & `P1.4` accounts/OAuth/entitlements).**
+- **Solution library & LRU cache (`P1.3`, `59fef7d`, CI green run `46877684370`, moved to `docs/build-history.md`):** Added `0002_solutions.sql`, `engine::query` snapshot/analysis/13×13 grid helpers (strict `combo_ev_weights`, `null` for zero compatible mass), memory-bounded LRU `SolutionCache`, `SolutionStore` (per-user storage quotas, TTL/LRU checkpoint pruning -> `409 checkpoint_unavailable`, idempotent boot seeding of `solutions/examples/turn-srp-qjh2h8c.fpsol` at `0.0974%` pot), all `/api/v1/solutions*` routes, and TS parity in `web/src/lib/solver/api-types.ts`. Live binary warm queries measured `1.06 ms` node / `9.12 ms` analysis / `2.31 ms` runouts.
+- **Accounts, Google OIDC, email login, and hosted entitlement guard (`P1.4`):** Added `0003_accounts_auth.sql` (`users`, `oauth_identities`, SHA-256 `sessions` + `email_login_tokens`, `subscriptions`, `user_id` FKs), async rustls SMTP / dev-log `email.rs`, Google OIDC + PKCE `S256` + JWKS verification + verified-email linking, constant-time 6-digit OTP + magic-link login (5-attempt lockout, per-IP + per-email throttles, zero enumeration), and strict `hosted` gating (`401 unauthenticated`, `402 subscription_required`, `404` cross-user isolation, `FELTPREP_OWNER_EMAILS` owner role, `selfhost` bypass).
+- **Dependencies added & audited:** Pinned `base64 0.22.1`, `hmac 0.13.0`, `jsonwebtoken 12.0.0`, `lettre 0.11.24`, `rand 0.10.4`, `reqwest 0.13.5`, `sha2 0.11.3`, `subtle 2.6.1`, `url 2.5.9` in `server/Cargo.toml` / `Cargo.lock` and documented in `licenses/rust-crates.md` (zero non-permissive transitive licenses).
+- **Not deployed:** live deploy waits for `P2.5` (no `ubuntu-vm` host provisioning, Caddy site, or `deploy/update.sh` yet).
+- **Next:** Verify `P1.4` CI turns green, move closed Phase 1 to `docs/build-history.md`, and start **`P2.1` · The Study Workbench**.
+
 ### P2.1–P2.4 and older handoff moved from BUILD.md on 2026-12-02
 
 - [x] **P2.1 · The Study Workbench — board, action breadcrumb, 13×13 strategy grid, and combo/runout inspector** · Depends on: P0.4, P1.3
