@@ -14,6 +14,14 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.1`)
+
+**2026-12-02 · Built Studio Range Editor with drag painting, suit-level combo popover, and searchable preflop preset library (`P3.1`).**
+- **Range engine & canonical serializer (`web/src/lib/solver/range.ts`):** Added `serializeRangeWeights` collapsing uniform pairs/suited/offsuit runs into canonical PioSOLVER/Equilab notation (`TT+`, `99-77:0.5`, `AJs+`, `A5s-A3s`, `random`) while preserving explicit suit-level combos (`AhKh,AdKd:0.5`), plus dead-card-aware `buildRangePreviewFromWeights`, `getCellComboDetails`, and `shouldEraseCellOnClick`.
+- **Interactive Range Studio (`StudioRangeEditor`, `SuitComboPopover`, `RangePresetLibrary`):** Wired into `/setup` with pointer/touch drag painting, 0–100% brush slider + quick weight buttons (`100/75/50/25/0%`), toggle-to-erase, right-click/`Suits`-mode/`Enter` 4-color suit-level combo popover (with per-suit quick toggles & SVG per-combo partial-fill bars), dead-card graying, unified Undo/Redo (`Ctrl/Cmd+Z`), Swap OOP↔IP, Clear/All 100%, bidirectional text sync, and a 27-matchup searchable library covering 6-Max Cash (50/100/200bb), HU Cash (50/100/200bb), and MTT (20/40/60bb).
+- **Verification:** `pnpm check` (0 errors), `pnpm lint`, `24/24` Vitest (validating all 27 presets & serializer round-trips), strict CSP static build (`check-inline-code.js` green), and `23/23` Playwright Chromium desktop+phone E2E (`e2e/range-editor.e2e.ts` + full regression suite) with zero axe WCAG 2.2 AA violations.
+- **Next:** Deploy to `https://feltprep.com` (UI-only zero-disruption deploy), archive `P3.1` once CI is green, and start **`P3.2` · Interactive Node Locking and instant Max-Exploit Best Response**.
+
 ### Step archived from BUILD.md on 2026-12-02 (`P3.3`)
 
 - [x] **P3.3 · Side-by-Side Comparison Workspace (ranges, sizings, locks, and ChipEV vs ICM)** · Depends on: P3.2

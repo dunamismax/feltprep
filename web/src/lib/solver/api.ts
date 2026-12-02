@@ -10,6 +10,7 @@ import type {
 	ApiErrorResponse,
 	AuthMeResponse,
 	BillingInterval,
+	BlockerImpactView,
 	CheckoutResponse,
 	ConfigResponse,
 	ExploitRequest,
@@ -273,6 +274,24 @@ export function getNodeAnalysis(
 	const qs = player !== undefined ? `?player=${player}` : '';
 	return apiGet<NodeAnalysisView>(
 		`/api/v1/solutions/${encodeURIComponent(solutionId)}/nodes/${nodeId}/analysis${qs}`,
+		signal
+	);
+}
+
+export function getNodeBlockers(
+	solutionId: string,
+	nodeId: number,
+	opts: { player?: Player; targetNode?: number | null } = {},
+	signal?: AbortSignal
+): Promise<BlockerImpactView> {
+	const qs = new URLSearchParams();
+	if (opts.player !== undefined) qs.set('player', String(opts.player));
+	if (opts.targetNode !== undefined && opts.targetNode !== null) {
+		qs.set('target_node', String(opts.targetNode));
+	}
+	const query = qs.toString();
+	return apiGet<BlockerImpactView>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/nodes/${nodeId}/blockers${query ? `?${query}` : ''}`,
 		signal
 	);
 }

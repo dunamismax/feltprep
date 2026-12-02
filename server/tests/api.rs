@@ -2125,3 +2125,44 @@ async fn resolve_line_endpoint_and_icm_companion_meta_work_end_to_end() {
 
     app.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blockers_endpoint_returns_single_card_and_combo_shifts_with_validation() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    app.seed_featured().await;
+
+    // 1. Root OOP view on featured turn spot: offers Facing Check & Facing Bet targets, 52 cards, live combos.
+    let res = app.get("/api/v1/solutions/turn-srp-qjh2h8c/nodes/0/blockers?player=0").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert_eq!(res.body["hero"], 0);
+    assert_eq!(res.body["opponent"], 1);
+    let cards = res.body["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 52);
+    assert_eq!(cards.iter().filter(|c| !c["live"].as_bool().unwrap()).count(), 4);
+    let options = res.body["target_options"].as_array().unwrap();
+    assert!(options.len() >= 2, "expected multiple opponent response targets: {options:?}");
+    let baseline = res.body["baseline_action_freqs"].as_array().unwrap();
+    assert!(!baseline.is_empty());
+    let combos = res.body["combos"].as_array().unwrap();
+    assert!(!combos.is_empty());
+    assert!(combos[0]["action_freq_deltas"].is_array());
+
+    // 2. Switching to another valid target_node succeeds; bogus target_node returns 422.
+    let other_target = options.iter().find(|o| o["node"] != res.body["target_node"]).unwrap()["node"].as_u64().unwrap();
+    let switched = app
+        .get(&format!("/api/v1/solutions/turn-srp-qjh2h8c/nodes/0/blockers?player=0&target_node={other_target}"))
+        .await;
+    assert_eq!(switched.status, StatusCode::OK, "{}", switched.body);
+    assert_eq!(switched.body["target_node"], other_target);
+
+    let bad = app.get("/api/v1/solutions/turn-srp-qjh2h8c/nodes/0/blockers?player=0&target_node=99999").await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", bad.body);
+
+    // 3. Non-acting view (player=1 at root) targets current node 0 directly.
+    let ip = app.get("/api/v1/solutions/turn-srp-qjh2h8c/nodes/0/blockers?player=1").await;
+    assert_eq!(ip.status, StatusCode::OK, "{}", ip.body);
+    assert_eq!(ip.body["target_node"], 0);
+    assert_eq!(ip.body["target_options"].as_array().unwrap().len(), 1);
+
+    app.cleanup().await;
+}

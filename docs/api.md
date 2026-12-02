@@ -232,8 +232,19 @@ Query: optional `player=0|1`. Returns `NodeAnalysisView`:
 
 - `range_summary`: range-wide `ev`, `ev_regret`, `equity`, `eqr`, `total_reach`, `total_ev_weight`.
 - `grid`: 169-cell 13×13 analytics matrix (`ev`, `ev_regret`, `equity`, `eqr`, `reach`, `ev_weight`). Every cell, category, and range average is weighted strictly by `combo_ev_weights` (`reach * compatible_opponent_mass`), **never** bare reach.
-- `hand_categories`: `{ made: CategoryBucketView[], draws: CategoryBucketView[] }` with combo counts, reach, range share, weighted EV/equity, and reach-weighted action frequencies.
+- `hand_categories`: `{ made: CategoryBucketView[], draws: CategoryBucketView[] }` with combo counts, reach, range share, `combo_ev_weights`-weighted EV/equity/EQR, and reach-weighted action frequencies.
 - `combos`: per-combo `ev`, `action_evs`, `ev_regret`, `equity`, `eqr`, made-hand & draw `category`, and `blocker` scores (`blocked_range_pct`, `blocked_value_pct`, `blocked_bluff_pct`, `blocker_score`). Any combo with zero compatible opponent mass reports `null` (never `0.0`).
+
+### `GET /api/v1/solutions/{id}/nodes/{node}/blockers`
+
+Query: optional `player=0|1` (defaults to the node's acting player, or `0` on chance/terminal nodes) and optional `target_node=<u32>` (selecting one of `target_options`). Publicly readable on featured examples; private solutions return `404` across accounts.
+
+Returns `BlockerImpactView`:
+
+- `target_options`: selectable opponent decision nodes — the current node when `opponent` acts here, or immediate child decision nodes where `opponent` responds to `hero`'s actions (defaulting to the primary aggressive action response when available).
+- `target_node`, `target_line`, `target_actions`, `baseline_action_freqs`: the opponent's unconditioned aggregate action frequencies at `target_node`.
+- `cards`: 52 `CardBlockerImpact` entries (`card`, `live`, `blocked_range_pct`, `blocked_value_pct`, `blocked_bluff_pct`, `blocker_score`, `action_freqs`, `action_freq_deltas`) measuring exact single-card removal impact.
+- `combos`: per-live-hero-combo `ComboBlockerImpact` entries computed via exact inclusion-exclusion, reporting `null` for `action_freqs` / `action_freq_deltas` whenever zero compatible opponent mass remains.
 
 ### `GET /api/v1/solutions/{id}/nodes/{node}/runouts`
 

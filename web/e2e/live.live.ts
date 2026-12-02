@@ -31,6 +31,13 @@ test.describe('Live production checks (feltprep.com)', () => {
 		await page.locator('button.fp-mcell[data-hand="AKs"]').click();
 		await expect(page.locator('.fp-combo-row').first()).toBeVisible();
 
+		// Verify Range Analytics Studio (Hand Categories, Equity & EQR, Blocker Impact) renders publicly
+		await expect(
+			page.getByRole('table', { name: /Made hand category breakdown for OOP and IP/i })
+		).toBeVisible();
+		await page.getByRole('tab', { name: 'Blocker Impact' }).click();
+		await expect(page.locator('button.fp-blocker-card-btn')).toHaveCount(52);
+
 		// Switch to curated Flop example and confirm i16 badge + runouts work live
 		await page.getByRole('button', { name: /Flop · Qs Jh 2h/i }).click();
 		await expect(page.getByRole('heading', { name: /Flop Study · Qs Jh 2h/i })).toBeVisible();

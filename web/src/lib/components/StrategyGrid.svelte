@@ -40,6 +40,10 @@
 		lockCellSelectionMode?: boolean;
 		selectedLockCells?: ReadonlySet<string>;
 		onToggleLockCell?: (label: string) => void;
+		filteredHandLabels?: ReadonlySet<string> | null;
+		categoryFilterLabel?: string | null;
+		categoryFilterSummary?: string | null;
+		onClearCategoryFilter?: () => void;
 		onSelectHand: (label: string) => void;
 		onSelectOverlay: (overlay: GridOverlay) => void;
 		onSelectPlayer: (player: Player) => void;
@@ -60,6 +64,10 @@
 		lockCellSelectionMode = false,
 		selectedLockCells,
 		onToggleLockCell,
+		filteredHandLabels = null,
+		categoryFilterLabel = null,
+		categoryFilterSummary = null,
+		onClearCategoryFilter,
 		onSelectHand,
 		onSelectOverlay,
 		onSelectPlayer
@@ -232,6 +240,22 @@
 		</div>
 	{/if}
 
+	{#if categoryFilterLabel && filteredHandLabels}
+		<div class="fp-cat-filter-banner" role="status">
+			<span>
+				Category filter: <strong>{categoryFilterLabel}</strong>
+				{#if categoryFilterSummary}
+					<span class="fp-help num ml-1">({categoryFilterSummary})</span>
+				{/if}
+			</span>
+			{#if onClearCategoryFilter}
+				<button type="button" class="fp-btn fp-btn-ghost fp-btn-sm" onclick={onClearCategoryFilter}>
+					Clear Filter
+				</button>
+			{/if}
+		</div>
+	{/if}
+
 	<div class="fp-hover-strip" aria-live="polite" aria-label="Active hand class summary">
 		{#if activeCell}
 			<div class="flex flex-wrap items-center gap-3">
@@ -289,14 +313,20 @@
 			{@const isLockTarget = Boolean(
 				lockCellSelectionMode && selectedLockCells?.has(cell.strat.label)
 			)}
+			{@const isFilterActive = filteredHandLabels !== null}
+			{@const isFilterMatch = isFilterActive && filteredHandLabels.has(cell.strat.label)}
+			{@const isFilteredOut = isFilterActive && !isFilterMatch}
 			<button
 				type="button"
 				class="fp-mcell {isSelected ? 'fp-mcell-selected' : ''} {isLockTarget
 					? 'fp-mcell-lock-target'
+					: ''} {isFilterMatch ? 'fp-mcell-filter-match' : ''} {isFilteredOut
+					? 'fp-mcell-filtered-out'
 					: ''} {cell.muted ? 'fp-mcell-muted' : ''}"
 				data-hand={cell.strat.label}
+				data-filter-match={isFilterActive ? (isFilterMatch ? 'true' : 'false') : undefined}
 				aria-pressed={lockCellSelectionMode ? isLockTarget : isSelected}
-				title={`${cell.strat.label}${cell.muted ? ' (zero reach)' : ` · ${cell.metricText}`}${lockCellSelectionMode ? ' · Click to toggle lock target' : ''}`}
+				title={`${cell.strat.label}${cell.muted ? ' (zero reach)' : ` · ${cell.metricText}`}${isFilterMatch && categoryFilterLabel ? ` · Matches ${categoryFilterLabel}` : ''}${lockCellSelectionMode ? ' · Click to toggle lock target' : ''}`}
 				onmouseenter={() => {
 					hoveredHand = cell.strat.label;
 				}}
@@ -320,7 +350,9 @@
 					preserveAspectRatio="none"
 					aria-hidden="true"
 				>
-					{#if overlay === 'strategy' && cell.segments.length > 0}
+					{#if isFilteredOut}
+						<rect x="0" y="0" width="100" height="100" fill={HEATMAP_STOPS.empty} />
+					{:else if overlay === 'strategy' && cell.segments.length > 0}
 						<rect x="0" y="0" width="100" height="100" fill={HEATMAP_STOPS.empty} />
 						{#each cell.segments as seg, sIdx (`${cell.strat.label}-${sIdx}`)}
 							<rect x={seg.x} y="0" width={seg.w} height="100" fill={seg.fill} />

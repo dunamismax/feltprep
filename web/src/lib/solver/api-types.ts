@@ -530,7 +530,52 @@ export interface CategoryBucketView {
 	range_pct: number;
 	ev: number | null;
 	equity: number | null;
+	eqr?: number | null;
 	action_freqs: number[] | null;
+}
+
+export interface BlockerTargetOption {
+	node: number;
+	line: string;
+	label: string;
+	player: Player;
+	actions: ActionView[];
+}
+
+export interface CardBlockerImpact {
+	card: string;
+	live: boolean;
+	blocked_range_pct: number;
+	blocked_value_pct: number;
+	blocked_bluff_pct: number;
+	blocker_score: number;
+	action_freqs: number[] | null;
+	action_freq_deltas: number[] | null;
+}
+
+export interface ComboBlockerImpact {
+	index: number;
+	cards: string;
+	reach: number;
+	blocked_range_pct: number;
+	blocked_value_pct: number;
+	blocked_bluff_pct: number;
+	blocker_score: number;
+	action_freqs: number[] | null;
+	action_freq_deltas: number[] | null;
+}
+
+export interface BlockerImpactView {
+	node: number;
+	hero: Player;
+	opponent: Player;
+	target_options: BlockerTargetOption[];
+	target_node: number | null;
+	target_line: string | null;
+	target_actions: ActionView[];
+	baseline_action_freqs: number[] | null;
+	cards: CardBlockerImpact[];
+	combos: ComboBlockerImpact[];
 }
 
 export interface HandCategoryBreakdown {

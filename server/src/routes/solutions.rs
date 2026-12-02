@@ -13,8 +13,8 @@ use engine::cards;
 use engine::config::{NodeLock, SolveConfig};
 use engine::fit::LockSpreadMode;
 use engine::query::{
-    LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, ResolvedLineView, RunoutMatrix, SolutionMetaView,
-    SolutionView,
+    BlockerImpactView, LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, ResolvedLineView, RunoutMatrix,
+    SolutionMetaView, SolutionView,
 };
 use engine::range::{self, NUM_COMBOS};
 use engine::solution::Solution;
@@ -229,6 +229,33 @@ pub async fn analysis(
     let result = tokio::task::spawn_blocking(move || view.node_analysis(node_id, q.player))
         .await
         .map_err(|e| ApiError::internal("node analysis task", e))?
+        .map_err(ApiError::invalid_config)?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct BlockerQuery {
+    #[serde(default)]
+    pub player: Option<u8>,
+    #[serde(default)]
+    pub target_node: Option<u32>,
+}
+
+/// `GET /api/v1/solutions/{id}/nodes/{node}/blockers`: exact single-card (52-card deck)
+/// and per-hero-combo blocker impact on opponent's reaching range and aggregate action
+/// frequencies at `node` (when opponent acts here) or an immediate child response node.
+pub async fn blockers(
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Path((id_or_slug, node_id)): Path<(String, u32)>,
+    Query(q): Query<BlockerQuery>,
+) -> ApiResult<Json<BlockerImpactView>> {
+    let row = store::get_accessible(state.db(), &id_or_slug, viewer).await?;
+    let view = state.cache().get_or_load(row.id).await?;
+    check_node_and_player(&view, node_id, q.player)?;
+    let result = tokio::task::spawn_blocking(move || view.node_blocker_impact(node_id, q.player, q.target_node))
+        .await
+        .map_err(|e| ApiError::internal("node blocker impact task", e))?
         .map_err(ApiError::invalid_config)?;
     Ok(Json(result))
 }

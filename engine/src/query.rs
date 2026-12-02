@@ -693,6 +693,64 @@ pub struct BlockerScore {
     pub blocker_score: f32,
 }
 
+/// Selectable opponent decision node against which blocker action-frequency shifts are computed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockerTargetOption {
+    pub node: u32,
+    pub line: String,
+    pub label: String,
+    pub player: u8,
+    pub actions: Vec<ActionView>,
+}
+
+/// Blocker impact of holding a single deck card against opponent's range and action frequencies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardBlockerImpact {
+    pub card: String,
+    pub live: bool,
+    pub blocked_range_pct: f32,
+    pub blocked_value_pct: f32,
+    pub blocked_bluff_pct: f32,
+    pub blocker_score: f32,
+    /// Opponent's aggregate action frequencies conditioned on hero holding this card.
+    /// `None` when dead on board, no opponent decision target exists, or zero compatible mass remains.
+    pub action_freqs: Option<Vec<f32>>,
+    /// Per-action shift (`conditioned - baseline`) vs opponent's unconditioned aggregate frequencies.
+    pub action_freq_deltas: Option<Vec<f32>>,
+}
+
+/// Blocker impact of holding one live hero combo against opponent's range and action frequencies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComboBlockerImpact {
+    pub index: u32,
+    pub cards: String,
+    pub reach: f32,
+    pub blocked_range_pct: f32,
+    pub blocked_value_pct: f32,
+    pub blocked_bluff_pct: f32,
+    pub blocker_score: f32,
+    /// Opponent's aggregate action frequencies conditioned on hero holding this combo.
+    /// `None` when no opponent decision target exists or zero compatible opponent mass remains.
+    pub action_freqs: Option<Vec<f32>>,
+    /// Per-action shift (`conditioned - baseline`) vs opponent's unconditioned aggregate frequencies.
+    pub action_freq_deltas: Option<Vec<f32>>,
+}
+
+/// Full single-card and per-combo blocker impact report for `GET /api/v1/solutions/:id/nodes/:node/blockers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockerImpactView {
+    pub node: u32,
+    pub hero: u8,
+    pub opponent: u8,
+    pub target_options: Vec<BlockerTargetOption>,
+    pub target_node: Option<u32>,
+    pub target_line: Option<String>,
+    pub target_actions: Vec<ActionView>,
+    pub baseline_action_freqs: Option<Vec<f32>>,
+    pub cards: Vec<CardBlockerImpact>,
+    pub combos: Vec<ComboBlockerImpact>,
+}
+
 /// One card slot in a 52-card runout hotness matrix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunoutCardCell {
@@ -924,6 +982,8 @@ pub struct CategoryBucketView {
     pub range_pct: f32,
     pub ev: Option<f32>,
     pub equity: Option<f32>,
+    #[serde(default)]
+    pub eqr: Option<f32>,
     pub action_freqs: Option<Vec<f32>>,
 }
 
@@ -1584,6 +1644,294 @@ impl SolutionView {
             .collect())
     }
 
+    /// Computes exact single-card (all 52 deck cards) and per-hero-combo blocker impact
+    /// against the opponent's range and aggregate action frequencies at `id` (when opponent
+    /// acts here) or at an immediate child response node (when hero acts at `id`).
+    ///
+    /// Uses exact `f64` inclusion-exclusion in `O(M * A + N * A)` time; combos or cards
+    /// leaving zero compatible opponent mass report `action_freqs = None` (never `0.0`).
+    pub fn node_blocker_impact(
+        &self,
+        id: u32,
+        player: Option<u8>,
+        target_node: Option<u32>,
+    ) -> Result<BlockerImpactView, String> {
+        let hero = self.default_player_for(id, player)?;
+        let opp = 1 - hero;
+        let opp_label = if opp == 0 { "OOP" } else { "IP" };
+        let tree = self.game.tree();
+
+        let mut target_options: Vec<BlockerTargetOption> = Vec::new();
+        let mut default_target_idx: Option<usize> = None;
+
+        if let NodeKind::Decision { player: mover, actions } = &tree.node(id).kind {
+            if *mover == opp {
+                target_options.push(BlockerTargetOption {
+                    node: id,
+                    line: self.node_line(id)?,
+                    label: format!("Current node ({opp_label} acts)"),
+                    player: opp,
+                    actions: self.action_views_for(id),
+                });
+                default_target_idx = Some(0);
+            } else {
+                for act in actions {
+                    let child = act.child;
+                    if let NodeKind::Decision { player: child_mover, .. } = &tree.node(child).kind {
+                        if *child_mover == opp {
+                            let nice_act = match act.label {
+                                ActionLabel::Check => "Check".to_string(),
+                                ActionLabel::Call => "Call".to_string(),
+                                ActionLabel::AllIn => "All-in".to_string(),
+                                ActionLabel::Fold => "Fold".to_string(),
+                                ActionLabel::Bet(_) => match action_percent(tree, id, *mover, actions, act) {
+                                    Some(p) => format!("Bet {}%", p.round() as i64),
+                                    None => "Bet".to_string(),
+                                },
+                                ActionLabel::Raise(_) => match action_percent(tree, id, *mover, actions, act) {
+                                    Some(p) => format!("Raise {}%", p.round() as i64),
+                                    None => "Raise".to_string(),
+                                },
+                            };
+                            let idx = target_options.len();
+                            let is_aggr =
+                                matches!(act.label, ActionLabel::Bet(_) | ActionLabel::Raise(_) | ActionLabel::AllIn);
+                            target_options.push(BlockerTargetOption {
+                                node: child,
+                                line: self.node_line(child)?,
+                                label: format!("Facing {nice_act} ({opp_label})"),
+                                player: opp,
+                                actions: self.action_views_for(child),
+                            });
+                            if is_aggr && default_target_idx.is_none() {
+                                default_target_idx = Some(idx);
+                            }
+                        }
+                    }
+                }
+                if default_target_idx.is_none() && !target_options.is_empty() {
+                    default_target_idx = Some(0);
+                }
+            }
+        }
+
+        let selected_target = match target_node {
+            Some(want) => {
+                let found = target_options.iter().find(|opt| opt.node == want).ok_or_else(|| {
+                    format!("target_node {want} is not a valid opponent response decision for node {id} (hero {hero})")
+                })?;
+                Some(found.clone())
+            }
+            None => default_target_idx.map(|i| target_options[i].clone()),
+        };
+
+        let ref_node = selected_target.as_ref().map_or(id, |t| t.node);
+        let board = self.game.board_at(id);
+        let mut on_board = [false; NUM_CARDS];
+        for &c in board {
+            on_board[c as usize] = true;
+        }
+
+        let hero_hands = self.game.live_combos(id, hero);
+        let hero_indices = self.game.combo_indices(id, hero);
+        let hero_reach = self.reach(id, hero, false)?;
+
+        let opp_hands = self.game.live_combos(ref_node, opp);
+        let opp_indices = self.game.combo_indices(ref_node, opp);
+        let opp_reach = self.reach(ref_node, opp, false)?;
+        let opp_equities = self.combo_equity(ref_node, opp)?;
+
+        let total_opp_mass: f64 = opp_reach.iter().map(|&w| w as f64).sum();
+
+        // Top-25% strongest (value) and bottom-25% weakest (bluff) opponent reach quartiles.
+        let mut value_weights = vec![0.0f64; opp_hands.len()];
+        let mut bluff_weights = vec![0.0f64; opp_hands.len()];
+        let mut total_value_mass = 0.0f64;
+        let mut total_bluff_mass = 0.0f64;
+
+        if total_opp_mass > 0.0 {
+            let mut order: Vec<usize> =
+                (0..opp_hands.len()).filter(|&j| opp_reach[j] > 0.0 && opp_equities[j].is_finite()).collect();
+            order.sort_by(|&a, &b| opp_equities[b].total_cmp(&opp_equities[a]));
+            let quartile = total_opp_mass * 0.25;
+
+            let mut acc = 0.0f64;
+            for &j in &order {
+                if acc >= quartile {
+                    break;
+                }
+                let take = (opp_reach[j] as f64).min(quartile - acc);
+                value_weights[j] = take;
+                acc += take;
+            }
+            total_value_mass = acc;
+
+            let mut acc_b = 0.0f64;
+            for &j in order.iter().rev() {
+                if acc_b >= quartile {
+                    break;
+                }
+                let take = (opp_reach[j] as f64).min(quartile - acc_b);
+                bluff_weights[j] = take;
+                acc_b += take;
+            }
+            total_bluff_mass = acc_b;
+        }
+
+        let opp_strat: Option<&[f32]> = match selected_target {
+            Some(ref t) => Some(self.strategy(t.node)?),
+            None => None,
+        };
+        let num_actions = selected_target.as_ref().map_or(0, |t| t.actions.len());
+        let n_opp = opp_hands.len();
+
+        let mut card_reach = [0.0f64; NUM_CARDS];
+        let mut card_val = [0.0f64; NUM_CARDS];
+        let mut card_blf = [0.0f64; NUM_CARDS];
+        let mut total_act = vec![0.0f64; num_actions];
+        let mut card_act = vec![[0.0f64; NUM_CARDS]; num_actions];
+        let mut opp_combo_slot = vec![None::<usize>; NUM_COMBOS];
+
+        for j in 0..n_opp {
+            let (c1, c2) = opp_hands[j];
+            let r = opp_reach[j] as f64;
+            let vw = value_weights[j];
+            let bw = bluff_weights[j];
+            opp_combo_slot[opp_indices[j] as usize] = Some(j);
+
+            card_reach[c1 as usize] += r;
+            card_reach[c2 as usize] += r;
+            card_val[c1 as usize] += vw;
+            card_val[c2 as usize] += vw;
+            card_blf[c1 as usize] += bw;
+            card_blf[c2 as usize] += bw;
+
+            if let Some(strat) = opp_strat {
+                for a in 0..num_actions {
+                    let ra = r * strat[a * n_opp + j] as f64;
+                    total_act[a] += ra;
+                    card_act[a][c1 as usize] += ra;
+                    card_act[a][c2 as usize] += ra;
+                }
+            }
+        }
+
+        let baseline_action_freqs: Option<Vec<f32>> = if num_actions > 0 && total_opp_mass > 1e-12 {
+            Some((0..num_actions).map(|a| (total_act[a] / total_opp_mass).clamp(0.0, 1.0) as f32).collect())
+        } else {
+            None
+        };
+
+        // All 52 single-card blocker impacts.
+        let mut card_impacts = Vec::with_capacity(NUM_CARDS);
+        for c in 0..NUM_CARDS {
+            let card_str = cards::card_to_string(c as Card);
+            if on_board[c] {
+                card_impacts.push(CardBlockerImpact {
+                    card: card_str,
+                    live: false,
+                    blocked_range_pct: 0.0,
+                    blocked_value_pct: 0.0,
+                    blocked_bluff_pct: 0.0,
+                    blocker_score: 0.0,
+                    action_freqs: None,
+                    action_freq_deltas: None,
+                });
+                continue;
+            }
+            let blocked_range_pct =
+                if total_opp_mass > 0.0 { (card_reach[c] / total_opp_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let blocked_value_pct =
+                if total_value_mass > 0.0 { (card_val[c] / total_value_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let blocked_bluff_pct =
+                if total_bluff_mass > 0.0 { (card_blf[c] / total_bluff_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let compat = (total_opp_mass - card_reach[c]).max(0.0);
+
+            let (action_freqs, action_freq_deltas) = match baseline_action_freqs.as_deref() {
+                Some(base) if compat > 1e-12 => {
+                    let freqs: Vec<f32> = (0..num_actions)
+                        .map(|a| ((total_act[a] - card_act[a][c]).max(0.0) / compat).clamp(0.0, 1.0) as f32)
+                        .collect();
+                    let deltas: Vec<f32> = freqs.iter().zip(base).map(|(f, b)| f - b).collect();
+                    (Some(freqs), Some(deltas))
+                }
+                _ => (None, None),
+            };
+
+            card_impacts.push(CardBlockerImpact {
+                card: card_str,
+                live: true,
+                blocked_range_pct,
+                blocked_value_pct,
+                blocked_bluff_pct,
+                blocker_score: blocked_value_pct - blocked_bluff_pct,
+                action_freqs,
+                action_freq_deltas,
+            });
+        }
+
+        // Exact inclusion-exclusion blocker impacts for every live hero combo.
+        let mut combo_impacts = Vec::with_capacity(hero_hands.len());
+        for (i, (&(u, v), &index)) in hero_hands.iter().zip(hero_indices).enumerate() {
+            let pair_slot = opp_combo_slot[index as usize];
+            let pair_r = pair_slot.map_or(0.0, |j| opp_reach[j] as f64);
+            let pair_v = pair_slot.map_or(0.0, |j| value_weights[j]);
+            let pair_b = pair_slot.map_or(0.0, |j| bluff_weights[j]);
+
+            let removed_r = (card_reach[u as usize] + card_reach[v as usize] - pair_r).max(0.0);
+            let removed_v = (card_val[u as usize] + card_val[v as usize] - pair_v).max(0.0);
+            let removed_b = (card_blf[u as usize] + card_blf[v as usize] - pair_b).max(0.0);
+
+            let blocked_range_pct =
+                if total_opp_mass > 0.0 { (removed_r / total_opp_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let blocked_value_pct =
+                if total_value_mass > 0.0 { (removed_v / total_value_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            let blocked_bluff_pct =
+                if total_bluff_mass > 0.0 { (removed_b / total_bluff_mass).clamp(0.0, 1.0) as f32 } else { 0.0 };
+
+            let compat = (total_opp_mass - removed_r).max(0.0);
+            let (action_freqs, action_freq_deltas) = match (baseline_action_freqs.as_deref(), opp_strat) {
+                (Some(base), Some(strat)) if compat > 1e-12 => {
+                    let freqs: Vec<f32> = (0..num_actions)
+                        .map(|a| {
+                            let pair_ra = pair_slot.map_or(0.0, |j| opp_reach[j] as f64 * strat[a * n_opp + j] as f64);
+                            let removed_a = (card_act[a][u as usize] + card_act[a][v as usize] - pair_ra).max(0.0);
+                            ((total_act[a] - removed_a).max(0.0) / compat).clamp(0.0, 1.0) as f32
+                        })
+                        .collect();
+                    let deltas: Vec<f32> = freqs.iter().zip(base).map(|(f, b)| f - b).collect();
+                    (Some(freqs), Some(deltas))
+                }
+                _ => (None, None),
+            };
+
+            combo_impacts.push(ComboBlockerImpact {
+                index,
+                cards: format!("{}{}", cards::card_to_string(u), cards::card_to_string(v)),
+                reach: hero_reach[i],
+                blocked_range_pct,
+                blocked_value_pct,
+                blocked_bluff_pct,
+                blocker_score: blocked_value_pct - blocked_bluff_pct,
+                action_freqs,
+                action_freq_deltas,
+            });
+        }
+
+        Ok(BlockerImpactView {
+            node: id,
+            hero,
+            opponent: opp,
+            target_node: selected_target.as_ref().map(|t| t.node),
+            target_line: selected_target.as_ref().map(|t| t.line.clone()),
+            target_actions: selected_target.as_ref().map_or_else(Vec::new, |t| t.actions.clone()),
+            target_options,
+            baseline_action_freqs,
+            cards: card_impacts,
+            combos: combo_impacts,
+        })
+    }
+
     /// Path of action and chance transitions from the tree root to `id`.
     pub fn node_path(&self, id: u32) -> Result<Vec<BreadcrumbStep>, String> {
         self.check_node(id)?;
@@ -1919,6 +2267,7 @@ impl SolutionView {
                 range_pct,
                 ev: weighted_avg(slots, &combo_evs),
                 equity: weighted_avg(slots, &equities),
+                eqr: weighted_avg(slots, &eqrs),
                 action_freqs,
             }
         };
@@ -3342,5 +3691,138 @@ mod tests {
         let bf_oop = t.bubble_factors[0][1].unwrap();
         let bf_ip = t.bubble_factors[1][0].unwrap();
         assert!(bf_ip > bf_oop, "covered seat IP ({bf_ip}) must face higher BF than covering OOP ({bf_oop})");
+        // Under Tournament ICM, category bucket EQR must be None (chip pot-ratio EQR undefined).
+        let anal = view.node_analysis(0, Some(0)).unwrap();
+        assert!(anal.hand_categories.made.iter().all(|b| b.eqr.is_none()));
+    }
+
+    #[test]
+    fn node_blocker_impact_matches_bruteforce_and_handles_zero_compatible_mass() {
+        let cfg = turn_cfg();
+        let mut solver = Solver::new(NlheGame::new(&cfg).unwrap());
+        solver.run(120, &DcfrParams::default(), 0, |_, _, _| {});
+        let view = SolutionView::new(Solution::from_solver(&solver, 0.02)).unwrap();
+
+        // Root node 0: OOP acts (check, bet:75). Default target should be IP facing OOP's bet.
+        let impact = view.node_blocker_impact(0, Some(0), None).unwrap();
+        assert_eq!(impact.hero, 0);
+        assert_eq!(impact.opponent, 1);
+        assert_eq!(impact.cards.len(), NUM_CARDS);
+        assert_eq!(impact.cards.iter().filter(|c| !c.live).count(), 4, "turn board has 4 dead cards");
+        assert!(impact.target_options.len() >= 2, "OOP root should offer Facing Check and Facing Bet");
+        let target = impact.target_node.expect("default opponent response node");
+        let bet_child = view.tree().resolve_line("bet:7.5").unwrap();
+        assert_eq!(target, bet_child, "default target prefers aggressive bet response");
+        let base = impact.baseline_action_freqs.as_ref().expect("baseline freqs");
+        let n_act = impact.target_actions.len();
+        assert_eq!(base.len(), n_act);
+
+        // Brute-force verification against O(N*M) exact card-removal sums.
+        let opp_hands = view.game().live_combos(target, 1);
+        let opp_reach = view.reach(target, 1, false).unwrap();
+        let opp_strat = view.strategy(target).unwrap();
+        let n_opp = opp_hands.len();
+
+        // Verify every live single deck card
+        for (c, card_imp) in impact.cards.iter().enumerate() {
+            if !card_imp.live {
+                assert!(card_imp.action_freqs.is_none());
+                continue;
+            }
+            let mut tot = 0.0f64;
+            let mut compat = 0.0f64;
+            let mut act_sum = vec![0.0f64; n_act];
+            for j in 0..n_opp {
+                let (x, y) = opp_hands[j];
+                let r = opp_reach[j] as f64;
+                tot += r;
+                if x as usize != c && y as usize != c {
+                    compat += r;
+                    for a in 0..n_act {
+                        act_sum[a] += r * opp_strat[a * n_opp + j] as f64;
+                    }
+                }
+            }
+            let expected_blocked = ((tot - compat) / tot) as f32;
+            assert!(
+                (card_imp.blocked_range_pct - expected_blocked).abs() < 1e-5,
+                "card {c}: got {}, expected {expected_blocked}",
+                card_imp.blocked_range_pct
+            );
+            let freqs = card_imp.action_freqs.as_ref().expect("live card freqs");
+            let deltas = card_imp.action_freq_deltas.as_ref().expect("live card deltas");
+            for a in 0..n_act {
+                let exp_f = (act_sum[a] / compat) as f32;
+                assert!((freqs[a] - exp_f).abs() < 1e-5, "card {c} act {a}: {} vs {exp_f}", freqs[a]);
+                assert!((deltas[a] - (exp_f - base[a])).abs() < 1e-5);
+            }
+        }
+
+        // Verify every live hero combo via brute force
+        let hero_hands = view.game().live_combos(0, 0);
+        for (i, combo_imp) in impact.combos.iter().enumerate() {
+            let (u, v) = hero_hands[i];
+            let mut tot = 0.0f64;
+            let mut compat = 0.0f64;
+            let mut act_sum = vec![0.0f64; n_act];
+            for j in 0..n_opp {
+                let (x, y) = opp_hands[j];
+                let r = opp_reach[j] as f64;
+                tot += r;
+                if x != u && x != v && y != u && y != v {
+                    compat += r;
+                    for a in 0..n_act {
+                        act_sum[a] += r * opp_strat[a * n_opp + j] as f64;
+                    }
+                }
+            }
+            let expected_blocked = ((tot - compat) / tot) as f32;
+            assert!(
+                (combo_imp.blocked_range_pct - expected_blocked).abs() < 1e-5,
+                "combo {}: {} vs {expected_blocked}",
+                combo_imp.cards,
+                combo_imp.blocked_range_pct
+            );
+            let freqs = combo_imp.action_freqs.as_ref().expect("combo freqs");
+            for a in 0..n_act {
+                let exp_f = (act_sum[a] / compat) as f32;
+                assert!((freqs[a] - exp_f).abs() < 1e-5, "combo {} act {a}: {} vs {exp_f}", combo_imp.cards, freqs[a]);
+            }
+        }
+
+        // Non-acting view at root (player = 1, IP viewing OOP's root decision directly)
+        let ip_view = view.node_blocker_impact(0, Some(1), None).unwrap();
+        assert_eq!(ip_view.target_node, Some(0));
+        assert_eq!(ip_view.target_options.len(), 1);
+        assert!(ip_view.baseline_action_freqs.is_some());
+
+        // Switching target explicitly to "check" child works; bogus target returns Err.
+        let check_child = view.tree().resolve_line("check").unwrap();
+        let vs_check = view.node_blocker_impact(0, Some(0), Some(check_child)).unwrap();
+        assert_eq!(vs_check.target_node, Some(check_child));
+        assert!(view.node_blocker_impact(0, Some(0), Some(99999)).is_err());
+
+        // Zero compatible opponent mass must return action_freqs = None (never 0.0).
+        let zcfg = SolveConfig {
+            board: "2h 7d 9c Jd 3s".to_string(),
+            oop_range: "AcAd,AsAh".to_string(),
+            ip_range: "AcKd".to_string(),
+            effective_stack: 10.0,
+            starting_pot: 10.0,
+            raise_cap: 0,
+            ..SolveConfig::default()
+        };
+        let mut zsolver = Solver::new(NlheGame::new(&zcfg).unwrap());
+        zsolver.run(10, &DcfrParams::default(), 0, |_, _, _| {});
+        let zview = SolutionView::new(Solution::from_solver(&zsolver, 0.0)).unwrap();
+        let zimp = zview.node_blocker_impact(0, Some(0), None).unwrap();
+        let acad = zimp.combos.iter().find(|c| c.cards == "AcAd" || c.cards == "AdAc").unwrap();
+        assert!((acad.blocked_range_pct - 1.0).abs() < 1e-6);
+        assert!(acad.action_freqs.is_none());
+        assert!(acad.action_freq_deltas.is_none());
+
+        // ChipEV CategoryBucketView includes finite EQR.
+        let anal = view.node_analysis(0, Some(0)).unwrap();
+        assert!(anal.hand_categories.made.iter().any(|b| b.eqr.is_some()));
     }
 }

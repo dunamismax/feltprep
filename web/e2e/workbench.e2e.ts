@@ -32,13 +32,13 @@ test.describe('Study Workbench (P2.1 & P2.4)', () => {
 		// Switch 13x13 overlays (EV, EV Loss, Equity, EQR, back to Strategy)
 		await page.getByRole('tab', { name: 'EV', exact: true }).click();
 		await expect(page).toHaveURL(/view=ev/);
-		await page.getByRole('tab', { name: 'EV Loss' }).click();
+		await page.getByRole('tab', { name: 'EV Loss', exact: true }).click();
 		await expect(page).toHaveURL(/view=regret/);
-		await page.getByRole('tab', { name: 'Equity' }).click();
+		await page.getByRole('tab', { name: 'Equity', exact: true }).click();
 		await expect(page).toHaveURL(/view=equity/);
-		await page.getByRole('tab', { name: 'EQR' }).click();
+		await page.getByRole('tab', { name: 'EQR', exact: true }).click();
 		await expect(page).toHaveURL(/view=eqr/);
-		await page.getByRole('tab', { name: 'Strategy' }).click();
+		await page.getByRole('tab', { name: 'Strategy', exact: true }).click();
 		await expect(page).toHaveURL(/view=strategy/);
 
 		// Toggle OOP <-> IP viewer seat

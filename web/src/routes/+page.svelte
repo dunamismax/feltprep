@@ -4,7 +4,10 @@
 	import { resolve } from '$app/paths';
 	import { cardAssetPath } from '#lib/art/manifest.ts';
 	import ActionBreadcrumb from '#lib/components/ActionBreadcrumb.svelte';
+	import BlockerInspectorPanel from '#lib/components/BlockerInspectorPanel.svelte';
 	import ComboInspector from '#lib/components/ComboInspector.svelte';
+	import EquityDistributionPanel from '#lib/components/EquityDistributionPanel.svelte';
+	import HandCategoryPanel from '#lib/components/HandCategoryPanel.svelte';
 	import IcmComparisonPanel from '#lib/components/IcmComparisonPanel.svelte';
 	import NodeLockStudio from '#lib/components/NodeLockStudio.svelte';
 	import RunoutExplorer from '#lib/components/RunoutExplorer.svelte';
@@ -16,6 +19,7 @@
 		exportSolutionUrl,
 		getFeaturedSolutions,
 		getNodeAnalysis,
+		getNodeBlockers,
 		getNodeRunouts,
 		getNodeSnapshot,
 		getSolution,
@@ -27,6 +31,7 @@
 		subscribeJobEvents
 	} from '#lib/solver/api.ts';
 	import type {
+		BlockerImpactView,
 		ExploitResponse,
 		JobEvent,
 		JobView,
@@ -39,10 +44,12 @@
 		SolutionSummary,
 		SolveConfig
 	} from '#lib/solver/api-types.ts';
+	import { buildCategoryGridFilter, type ActiveCategoryFilter } from '#lib/solver/analytics.ts';
 	import {
 		comboToGridLabel,
 		formatEvShort,
 		formatNumber,
+		formatPct,
 		formatUnitSuffix,
 		playerLabel,
 		streetLabel,
@@ -73,6 +80,12 @@
 
 	let snapshot = $state<NodeSnapshot | null>(null);
 	let analysis = $state<NodeAnalysisView | null>(null);
+	let oopAnalysis = $state<NodeAnalysisView | null>(null);
+	let ipAnalysis = $state<NodeAnalysisView | null>(null);
+	let blockerImpact = $state<BlockerImpactView | null>(null);
+	let loadingBlockers = $state(false);
+	let activeAnalyticsTab = $state<'categories' | 'equity' | 'blockers'>('categories');
+	let activeCategoryFilter = $state<ActiveCategoryFilter | null>(null);
 	let runouts = $state<RunoutMatrix | null>(null);
 	let runoutChanceNode = $state<number | null>(null);
 	let runoutContextLabel = $state<string>('52-Card Runouts');
@@ -115,6 +128,7 @@
 
 	let nodeAbort: AbortController | null = null;
 	let runoutAbort: AbortController | null = null;
+	let blockerAbort: AbortController | null = null;
 	let lastSyncedQuery = '';
 	let initialized = $state(false);
 
@@ -228,6 +242,10 @@
 		metaFeedback = null;
 		selectedComboIndex = null;
 		filterRunoutsByCombo = false;
+		activeCategoryFilter = null;
+		oopAnalysis = null;
+		ipAnalysis = null;
+		blockerImpact = null;
 		try {
 			const loaded = await getSolution(idOrSlug);
 			const prevFp = detail ? computeSpotFingerprint($state.snapshot(detail.config)) : null;
@@ -375,6 +393,43 @@
 			viewedPlayer = snap.player;
 			snapshot = snap;
 			analysis = anal;
+			if (snap.player === 0) {
+				oopAnalysis = anal;
+			} else {
+				ipAnalysis = anal;
+			}
+			if (snap.node.street === 'river' && activeCategoryFilter?.kind === 'draw') {
+				activeCategoryFilter = null;
+			}
+
+			// Fetch opponent analysis (for OOP vs IP categories & equity curve) and blocker impact in parallel
+			const oppPlayer: Player = snap.player === 0 ? 1 : 0;
+			blockerAbort?.abort();
+			const bac = new AbortController();
+			blockerAbort = bac;
+			loadingBlockers = true;
+			void Promise.all([
+				getNodeAnalysis(solId, nodeId, oppPlayer, bac.signal)
+					.then((oppAnal) => {
+						if (bac.signal.aborted) return;
+						if (oppPlayer === 0) oopAnalysis = oppAnal;
+						else ipAnalysis = oppAnal;
+					})
+					.catch(() => {}),
+				getNodeBlockers(solId, nodeId, { player: snap.player }, bac.signal)
+					.then((imp) => {
+						if (bac.signal.aborted) return;
+						blockerImpact = imp;
+					})
+					.catch((err) => {
+						if ((err as Error).name !== 'AbortError') {
+							blockerImpact = null;
+						}
+					})
+					.finally(() => {
+						if (!bac.signal.aborted) loadingBlockers = false;
+					})
+			]);
 
 			// Pick a sensible live hand class if the current selection has zero live combos on this board
 			const currentCell = snap.grid.find((g) => g.label === selectedHand);
@@ -468,6 +523,53 @@
 			void refreshRunouts(activeSolutionId, runoutChanceNode, viewedPlayer, null);
 		}
 	}
+
+	function handleSelectHandAndCombo(label: string, comboIdx: number): void {
+		selectedHand = label;
+		selectedComboIndex = comboIdx;
+		void syncUrl(true);
+		if (activeSolutionId && runoutChanceNode !== null) {
+			void refreshRunouts(activeSolutionId, runoutChanceNode, viewedPlayer, comboIdx);
+		}
+	}
+
+	function handleToggleCategoryFilter(next: ActiveCategoryFilter): void {
+		if (
+			activeCategoryFilter &&
+			activeCategoryFilter.kind === next.kind &&
+			activeCategoryFilter.key === next.key
+		) {
+			activeCategoryFilter = null;
+		} else {
+			activeCategoryFilter = next;
+		}
+	}
+
+	async function handleSelectBlockerTarget(targetNode: number): Promise<void> {
+		if (!activeSolutionId) return;
+		blockerAbort?.abort();
+		const bac = new AbortController();
+		blockerAbort = bac;
+		loadingBlockers = true;
+		try {
+			const imp = await getNodeBlockers(
+				activeSolutionId,
+				currentNodeId,
+				{ player: viewedPlayer, targetNode },
+				bac.signal
+			);
+			if (bac.signal.aborted) return;
+			blockerImpact = imp;
+		} catch (err) {
+			if ((err as Error).name !== 'AbortError') {
+				blockerImpact = null;
+			}
+		} finally {
+			if (!bac.signal.aborted) loadingBlockers = false;
+		}
+	}
+
+	const categoryFilterResult = $derived(buildCategoryGridFilter(analysis, activeCategoryFilter));
 
 	function handleSelectCombo(comboIdx: number | null): void {
 		selectedComboIndex = comboIdx;
@@ -1123,6 +1225,7 @@
 	onDestroy(() => {
 		nodeAbort?.abort();
 		runoutAbort?.abort();
+		blockerAbort?.abort();
 		exploitAbort?.abort();
 		closeResumeSse?.();
 	});
@@ -1546,6 +1649,14 @@
 				lockCellSelectionMode={lockStudioOpen && lockScope === 'cells'}
 				selectedLockCells={selectedLockCellSet}
 				onToggleLockCell={handleToggleLockCell}
+				filteredHandLabels={categoryFilterResult?.handLabels ?? null}
+				categoryFilterLabel={activeCategoryFilter?.label ?? null}
+				categoryFilterSummary={categoryFilterResult
+					? `${categoryFilterResult.handLabels.size} cells · ${formatPct(categoryFilterResult.rangePct, 1)} range`
+					: null}
+				onClearCategoryFilter={() => {
+					activeCategoryFilter = null;
+				}}
 				onSelectHand={handleSelectHand}
 				onSelectOverlay={handleSelectOverlay}
 				onSelectPlayer={handleSelectPlayer}
@@ -1574,6 +1685,87 @@
 				/>
 			</div>
 		</div>
+
+		<!-- Study Analytics Studio: Hand Categories, Equity & EQR, Blocker Impact (P3.4) -->
+		<section class="fp-panel fp-analytics-studio" aria-label="Range analytics studio">
+			<div class="fp-analytics-tabs-bar">
+				<div>
+					<p class="fp-kicker mb-0">Range Analytics Studio</p>
+					<h2 class="fp-h2 mb-0">Categories, Equity Distribution &amp; Blockers</h2>
+				</div>
+				<div class="fp-matrix-tabs" role="tablist" aria-label="Study analytics view">
+					<button
+						type="button"
+						role="tab"
+						class="fp-tab-pill"
+						aria-selected={activeAnalyticsTab === 'categories'}
+						onclick={() => {
+							activeAnalyticsTab = 'categories';
+						}}
+					>
+						Hand Categories
+					</button>
+					<button
+						type="button"
+						role="tab"
+						class="fp-tab-pill"
+						aria-selected={activeAnalyticsTab === 'equity'}
+						onclick={() => {
+							activeAnalyticsTab = 'equity';
+						}}
+					>
+						Equity &amp; EQR
+					</button>
+					<button
+						type="button"
+						role="tab"
+						class="fp-tab-pill"
+						aria-selected={activeAnalyticsTab === 'blockers'}
+						onclick={() => {
+							activeAnalyticsTab = 'blockers';
+						}}
+					>
+						Blocker Impact
+					</button>
+				</div>
+			</div>
+
+			{#if activeAnalyticsTab === 'categories'}
+				<HandCategoryPanel
+					{snapshot}
+					{oopAnalysis}
+					{ipAnalysis}
+					{viewedPlayer}
+					payoffUnit={detail.payoff_unit}
+					activeFilter={activeCategoryFilter}
+					onToggleFilter={handleToggleCategoryFilter}
+					onClearFilter={() => {
+						activeCategoryFilter = null;
+					}}
+					onSelectPlayer={handleSelectPlayer}
+				/>
+			{:else if activeAnalyticsTab === 'equity'}
+				<EquityDistributionPanel
+					{oopAnalysis}
+					{ipAnalysis}
+					{viewedPlayer}
+					{selectedHand}
+					payoffUnit={detail.payoff_unit}
+					onSelectHand={handleSelectHand}
+					onSelectPlayer={handleSelectPlayer}
+				/>
+			{:else}
+				<BlockerInspectorPanel
+					impact={blockerImpact}
+					loading={loadingBlockers}
+					{viewedPlayer}
+					{selectedHand}
+					{selectedComboIndex}
+					onSelectTargetNode={(tn) => void handleSelectBlockerTarget(tn)}
+					onSelectHandAndCombo={handleSelectHandAndCombo}
+				/>
+			{/if}
+		</section>
 
 		<div class="fp-shortcuts-bar" aria-label="Keyboard shortcuts">
 			<span><kbd class="fp-kbd">1</kbd>–<kbd class="fp-kbd">9</kbd> Action</span>
