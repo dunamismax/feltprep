@@ -1,0 +1,87 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+
+test.describe('Live production checks (feltprep.com)', () => {
+	test('featured example loads publicly on first paint with strict CSP, interactive grid, and zero console errors', async ({
+		page
+	}) => {
+		const consoleErrors: string[] = [];
+		const pageErrors: string[] = [];
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') consoleErrors.push(msg.text());
+		});
+		page.on('pageerror', (err) => pageErrors.push(err.message));
+
+		const resp = await page.goto('/', { waitUntil: 'networkidle' });
+		expect(resp).not.toBeNull();
+		expect(resp!.status()).toBe(200);
+
+		const headers = resp!.headers();
+		expect(headers['content-security-policy']).toContain("script-src 'self'");
+		expect(headers['content-security-policy']).toContain("style-src 'self'");
+		expect(headers['x-content-type-options']).toBe('nosniff');
+		expect(headers['x-frame-options']).toBe('DENY');
+
+		// Instant study with zero sign-in wall
+		await expect(page.getByRole('heading', { name: /BTN vs BB · Turn SRP/i })).toBeVisible();
+		await expect(page.locator('.fp-badge-measured').first()).toContainText('measured');
+		await expect(page.locator('.fp-mcell')).toHaveCount(169);
+
+		// Click AKs cell and inspect live suit combos
+		await page.locator('button.fp-mcell[data-hand="AKs"]').click();
+		await expect(page.locator('.fp-combo-row').first()).toBeVisible();
+
+		// Switch to curated Flop example and confirm i16 badge + runouts work live
+		await page.getByRole('button', { name: /Flop · Qs Jh 2h/i }).click();
+		await expect(page.getByRole('heading', { name: /Flop Study · Qs Jh 2h/i })).toBeVisible();
+		await expect(page.locator('.fp-badge-i16', { hasText: 'i16 precision' })).toBeVisible();
+
+		// Cached reload must also satisfy strict CSP (guards against Caddy 304 header trap)
+		await page.reload({ waitUntil: 'networkidle' });
+		await expect(page.locator('.fp-mcell')).toHaveCount(169);
+
+		expect(consoleErrors).toEqual([]);
+		expect(pageErrors).toEqual([]);
+	});
+
+	test('blocks unauthenticated server solves (401) and serves setup, library, and style cleanly', async ({
+		page,
+		request,
+		baseURL
+	}) => {
+		const health = await request.get('/healthz');
+		expect(health.status()).toBe(200);
+		const healthJson = await health.json();
+		expect(healthJson.status).toBe('ok');
+		expect(healthJson.database).toBe('ok');
+		expect(healthJson.schema).toBe('ok');
+		expect(healthJson.mode).toBe('hosted');
+
+		// Hosted mode strictly forbids unauthenticated server solves (D-14)
+		const solveResp = await request.post('/api/v1/solves', {
+			headers: { Origin: new URL(baseURL || 'https://feltprep.com').origin },
+			data: { config: {} }
+		});
+		expect(solveResp.status()).toBe(401);
+
+		for (const route of ['/setup', '/library', '/style']) {
+			const res = await page.goto(route, { waitUntil: 'networkidle' });
+			expect(res?.status(), `${route} status`).toBe(200);
+		}
+	});
+
+	test('passes WCAG 2.2 AA accessibility with zero serious or critical violations', async ({
+		page
+	}) => {
+		await page.goto('/', { waitUntil: 'networkidle' });
+		await expect(page.locator('.fp-mcell')).toHaveCount(169);
+
+		const axe = await new AxeBuilder({ page })
+			.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+			.analyze();
+		const blocking = axe.violations.filter(
+			(v) => v.impact === 'serious' || v.impact === 'critical'
+		);
+		expect(blocking).toEqual([]);
+	});
+});

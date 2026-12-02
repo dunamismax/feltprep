@@ -1,0 +1,119 @@
+# feltprep.com: installed as /etc/caddy/sites/feltprep.com.caddy by deploy/update.sh
+# and loaded by the host Caddyfile (`import /etc/caddy/sites/*.caddy`).
+#
+# Static SvelteKit 3 + Svelte 5 studio is served directly from
+# /srv/feltprep.com/current/web/ (zero Node runtime in production, D-3).
+# /api/* and /healthz reverse-proxy to feltprep-api.service on 127.0.0.1:4326.
+#
+# Check: caddy-apply --check feltprep.com deploy/feltprep.com.caddy
+# Install and reload only via caddy-apply inside with-deploy-lock.
+
+www.feltprep.com {
+	redir https://feltprep.com{uri} permanent
+}
+
+feltprep.com {
+	encode zstd gzip
+
+	# Strict CSP (zero inline scripts/styles; SvelteKit boot scripts are externalized
+	# by web/scripts/externalize-boot.js, so 200 and 304 share identical strict headers).
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	rate_limit {
+		zone feltprep_auth {
+			match {
+				path /api/v1/auth/*
+			}
+			key {remote_host}
+			events 30
+			window 1m
+		}
+		zone feltprep_compute {
+			match {
+				method POST
+				path /api/v1/preflight /api/v1/solves /api/v1/solutions/*/resume /api/v1/solutions/import
+			}
+			key {remote_host}
+			events 40
+			window 1m
+		}
+		zone feltprep_api {
+			match {
+				path /api/*
+			}
+			key {remote_host}
+			events 600
+			window 1m
+		}
+	}
+
+	# Solution archive/JSON imports allow up to 64 MiB (validated & cap-checked in Rust).
+	handle /api/v1/solutions/import {
+		request_body {
+			max_size 64MB
+		}
+		reverse_proxy 127.0.0.1:4326
+	}
+
+	# SSE progress streams flush immediately and survive Caddy config reloads.
+	handle /api/v1/solves/*/events {
+		reverse_proxy 127.0.0.1:4326 {
+			flush_interval -1
+			stream_close_delay 5m
+		}
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:4326
+	}
+
+	handle /healthz {
+		reverse_proxy 127.0.0.1:4326
+	}
+
+	# Content-hashed SvelteKit assets are immutable for one year; missing files return 404.
+	handle /_app/immutable/* {
+		root * /srv/feltprep.com/current/web
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Static prerendered pages and assets from the current release.
+	handle {
+		root * /srv/feltprep.com/current/web
+		@static_file file {path} {path}.html {path}/index.html
+		handle @static_file {
+			rewrite * {http.matchers.file.relative}
+			header Cache-Control "no-cache"
+			file_server
+		}
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "no-store"
+		respond "Not found" 404
+	}
+
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "no-store"
+		respond "FeltPrep API is restarting. Try again in a moment." 503
+	}
+
+	log {
+		output file /var/log/caddy/feltprep-access.log {
+			roll_size 10MiB
+			roll_keep 7
+			roll_keep_for 168h
+		}
+	}
+}

@@ -114,9 +114,16 @@ pub struct Config {
 pub const DEFAULT_BIND: &str = "127.0.0.1:4326";
 
 impl Config {
-    /// Reads configuration from the process environment.
+    /// Reads configuration from the process environment, falling back to a `REVISION`
+    /// file in the working directory or release root when `FELTPREP_REVISION` is unset.
     pub fn from_env() -> Result<Config, String> {
-        Config::from_lookup(|k| std::env::var(k).ok())
+        let mut cfg = Config::from_lookup(|k| std::env::var(k).ok())?;
+        if std::env::var("FELTPREP_REVISION").map(|v| v.trim().is_empty()).unwrap_or(true) {
+            if let Some(rev) = read_revision_file() {
+                cfg.revision = rev;
+            }
+        }
+        Ok(cfg)
     }
 
     /// Reads configuration through `get`, so tests can supply a fake environment.
@@ -323,6 +330,23 @@ impl Config {
         }
         None
     }
+}
+
+fn read_revision_file() -> Option<String> {
+    let mut candidates = vec![PathBuf::from("REVISION")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent().and_then(|p| p.parent()) {
+            candidates.push(parent.join("REVISION"));
+        }
+    }
+    for path in candidates {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Some(line) = text.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(line.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn parse_bool(var: &impl Fn(&str) -> Option<String>, key: &str, default: bool) -> Result<bool, String> {

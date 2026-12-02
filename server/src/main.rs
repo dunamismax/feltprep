@@ -92,11 +92,16 @@ fn main() -> ExitCode {
 }
 
 async fn migrate(config: &Config) -> Result<(), String> {
-    let pool = db::connect(&config.database_url, None)
+    let owner_role = std::env::var("DB_OWNER_ROLE")
+        .or_else(|_| std::env::var("FELTPREP_MIGRATION_ROLE"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let pool = db::connect_with_role(&config.database_url, None, owner_role.clone())
         .await
         .map_err(|e| format!("database: {}", feltprep_server::error::db_error_kind(&e)))?;
     db::MIGRATOR.run(&pool).await.map_err(|e| format!("migration failed: {e}"))?;
-    tracing::info!("migrations applied");
+    tracing::info!(owner_role = owner_role.as_deref().unwrap_or("default"), "migrations applied");
     Ok(())
 }
 

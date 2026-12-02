@@ -1,0 +1,84 @@
+# FeltPrep native Rust solver API server (feltprep.com, D-2, D-8, D-14):
+# installed as /etc/systemd/system/feltprep-api.service by deploy/update.sh.
+#
+# Caddy serves the static SvelteKit studio directly from /srv/feltprep.com/current/web/
+# and reverse-proxies /api/* and /healthz to this loopback unit on 127.0.0.1:4326.
+# UI-only deploys flip /srv/feltprep.com/current without restarting this unit so
+# running solves are never interrupted.
+#
+# deploy/update.sh starts a transient copy as feltprep-api-candidate on a free port
+# in 4400-4499 before every deploy: it rewrites /srv/feltprep.com/current, swaps
+# FELTPREP_BIND=127.0.0.1:4326, and adds Environment=FELTPREP_CANDIDATE=1.
+# Keep FELTPREP_BIND=127.0.0.1:4326 on its own Environment= line and reference the
+# release only through /srv/feltprep.com/current.
+[Unit]
+Description=FeltPrep Rust solver API server (feltprep.com)
+Documentation=https://github.com/dunamismax/feltprep
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+ConditionPathExists=/srv/feltprep.com/current/bin/feltprep-api
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=feltprep-api
+Group=feltprep-api
+WorkingDirectory=/srv/feltprep.com/current
+ExecStart=/srv/feltprep.com/current/bin/feltprep-api serve
+StateDirectory=feltprep
+StateDirectoryMode=0700
+Environment=FELTPREP_BIND=127.0.0.1:4326
+Environment=FELTPREP_DATA_DIR=/var/lib/feltprep
+Environment=FELTPREP_EXAMPLES_DIR=/srv/feltprep.com/current/solutions/examples
+Environment=FELTPREP_PUBLIC_URL=https://feltprep.com
+Environment=FELTPREP_ALLOWED_ORIGINS=https://feltprep.com
+Environment=FELTPREP_TRUST_PROXY=1
+Environment=FELTPREP_THREADS=4
+Environment=FELTPREP_MAX_SOLVE_MEM_MB=4096
+Environment=FELTPREP_MAX_CONCURRENT_SOLVES=1
+Environment=FELTPREP_MAX_QUEUE_LEN=4
+Environment=FELTPREP_CACHE_MEM_MB=512
+# Root-only secrets & hosted config: DATABASE_URL (feltprep_api role),
+# FELTPREP_MODE=hosted, FELTPREP_OWNER_EMAILS=stephenvsawyer@gmail.com,
+# FELTPREP_SESSION_SECRET, and FELTPREP_GOOGLE_CLIENT_ID / SECRET.
+EnvironmentFile=/etc/web-apps/feltprep/api.env
+Restart=on-failure
+RestartSec=2
+# Match SHUTDOWN_GRACE (60s) so active solves flush snapshots cleanly on stop.
+TimeoutStopSec=65
+SyslogIdentifier=feltprep-api
+
+# Sandbox hardening
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+# Shared-host citizenship on ubuntu-vm (D-8, Q-3): keep sibling sites snappy.
+MemoryHigh=5G
+MemoryMax=6G
+Nice=10
+CPUWeight=50
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
