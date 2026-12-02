@@ -14,6 +14,16 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Step archived from BUILD.md on 2026-12-02 (`P3.3`)
+
+- [x] **P3.3 · Side-by-Side Comparison Workspace (ranges, sizings, locks, and ChipEV vs ICM)** · Depends on: P3.2
+  - [x] Build a synchronized **Compare** mode placing two solutions (Solution A vs Solution B) side by side with linked breadcrumb/node/runout navigation and a **Delta Grid** mode showing per-cell and per-combo frequency shifts (`Δ%` per action) and EV shifts (`Δ chips` / `% pot`).
+  - [x] Add 1-click **"Compare Variant"** flows from any studied spot: tweak OOP/IP range, bet sizings, rake, or locks → solve variant B → land directly in Compare mode.
+  - [x] Add automatic **ChipEV vs Tournament ICM** companion solving for any ICM spot (mirroring and refining upstream's ICM comparison), displaying the pairwise bubble-factor matrix, required equity shifts, and exact NashConv alongside the chipEV equilibrium.
+  Evidence (2026-12-02): Added `GameTree::step_token`, `SolutionView::resolve_line_best` + `TournamentMetaView.seat_equities` (`engine/src/query.rs`), `GET /api/v1/solutions/{id}/resolve` (`server/src/routes/solutions.rs`), pure comparison/ICM math (`web/src/lib/solver/compare.ts`), `/compare` synchronized Side-by-Side & `DeltaGrid` workspace with `ComboDeltaInspector`, `IcmComparisonPanel` (full pairwise bubble-factor matrix, required equity/risk-premium shifts, exact NashConv vs ChipEV equilibrium), 1-click **Compare Variant** & **Compare vs Parent** flows across Workbench/Setup/Library, and automatic ChipEV companion solving for ICM spots. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 225/225 Rust workspace release tests with PostgreSQL 18, 33/33 Vitest (`compare.spec.ts` + full suite), strict CSP static build, and 31/31 Chromium desktop+phone Playwright E2E tests (`e2e/compare.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations).
+  Deployed: Live at `https://feltprep.com` (`ebe0837`, `deploy/smoke.sh https://feltprep.com` ok, `feltprep-api.service` active `8.1M` RSS, `15/15` 5-browser `pnpm e2e:live` green, `/resolve` & `/compare` `200`, sibling sites `200`).
+  CI: green on `ebe0837` (run `46990074784` — Rust, Web, and all 5 Playwright browsers passed).
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P2.6`)
 
 **2026-12-02 · Recorded Stripe Live Mode activation, committed `deploy/set-stripe-keys.sh`, and cleaned up Test Mode DB state (`P2.6`).**
