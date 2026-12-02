@@ -64,7 +64,14 @@ test.describe('Live production checks (feltprep.com)', () => {
 		});
 		expect(solveResp.status()).toBe(401);
 
-		for (const route of ['/setup', '/library', '/style']) {
+		// Google OAuth start redirects cleanly to Google with PKCE S256
+		const oauthResp = await request.get('/api/v1/auth/google/start', { maxRedirects: 0 });
+		expect(oauthResp.status()).toBe(302);
+		const oauthLocation = oauthResp.headers()['location'] || '';
+		expect(oauthLocation).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+		expect(oauthLocation).toContain('code_challenge_method=S256');
+
+		for (const route of ['/setup', '/library', '/pricing', '/style']) {
 			const res = await page.goto(route, { waitUntil: 'networkidle' });
 			expect(res?.status(), `${route} status`).toBe(200);
 		}

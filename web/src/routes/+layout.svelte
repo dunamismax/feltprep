@@ -13,6 +13,7 @@
 	const homeHref = resolve('/');
 	const setupHref = resolve('/setup');
 	const libraryHref = resolve('/library');
+	const pricingHref = resolve('/pricing');
 	const styleHref = resolve('/style');
 	const logoSrc = iconAssetPath('logo');
 
@@ -21,6 +22,15 @@
 	});
 
 	const isWideRoute = $derived(page.url.pathname === '/' || page.url.pathname.startsWith('/setup'));
+	const pillStatus = $derived.by(() => {
+		if (appSession.isOwner) return { label: 'Super Admin', cls: '' };
+		const st = appSession.auth?.subscription?.status;
+		if (st === 'active') return { label: 'Pro', cls: '' };
+		if (st === 'trialing') return { label: 'Trial', cls: '' };
+		if (st === 'past_due') return { label: 'Past Due', cls: 'fp-tier-badge-danger' };
+		if (st === 'canceled') return { label: 'Canceled', cls: 'fp-tier-badge-warn' };
+		return { label: 'Free', cls: 'fp-tier-badge-warn' };
+	});
 </script>
 
 <header class="fp-header">
@@ -54,6 +64,13 @@
 			</a>
 			<a
 				class="fp-nav-link"
+				href={pricingHref}
+				aria-current={page.url.pathname.startsWith('/pricing') ? 'page' : undefined}
+			>
+				Pricing
+			</a>
+			<a
+				class="fp-nav-link"
 				href={styleHref}
 				aria-current={page.url.pathname.startsWith('/style') ? 'page' : undefined}
 			>
@@ -72,10 +89,10 @@
 				>
 					<span>{appSession.auth.user.email}</span>
 					<span
-						class="fp-tier-badge {appSession.canSolve ? '' : 'fp-tier-badge-warn'}"
+						class="fp-tier-badge {pillStatus.cls}"
 						title={appSession.isOwner ? 'Super Admin — full site access' : undefined}
 					>
-						{appSession.isOwner ? 'Super Admin' : appSession.canSolve ? 'Pro' : 'Free'}
+						{pillStatus.label}
 					</span>
 				</button>
 			{:else}

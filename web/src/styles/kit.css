@@ -528,6 +528,11 @@ a:hover {
 	color: var(--color-warn);
 }
 
+.fp-tier-badge-danger {
+	color: var(--color-ev-negative);
+	border-color: var(--color-ev-negative);
+}
+
 .fp-badge-subtle {
 	display: inline-flex;
 	align-items: center;
@@ -1431,5 +1436,89 @@ a:hover {
 	cursor: pointer;
 	font-weight: 700;
 	font-size: 0.875rem;
+	color: var(--color-ink-primary);
+}
+
+/* Pricing & Subscription Studio (P2.6) */
+.fp-pricing-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1.25rem;
+}
+
+@media (max-width: 780px) {
+	.fp-pricing-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.fp-pricing-card {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 1.1rem;
+	padding: 1.35rem;
+	border-radius: 0.875rem;
+	background-color: var(--color-surface);
+	border: 1px solid var(--color-border-subtle);
+}
+
+.fp-pricing-card-featured {
+	border-color: var(--color-accent);
+	box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+}
+
+.fp-pricing-price {
+	font-size: 1.75rem;
+	font-weight: 800;
+	letter-spacing: -0.02em;
+	color: var(--color-ink-primary);
+}
+
+.fp-pricing-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	font-size: 0.875rem;
+	color: var(--color-ink-secondary);
+}
+
+.fp-pricing-list li {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.5rem;
+}
+
+.fp-pricing-check {
+	color: var(--color-ev-positive);
+	font-weight: 700;
+	flex-shrink: 0;
+}
+
+.fp-compare-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.875rem;
+}
+
+.fp-compare-table th,
+.fp-compare-table td {
+	padding: 0.65rem 0.75rem;
+	text-align: left;
+	border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.fp-compare-table th {
+	font-size: 0.75rem;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	color: var(--color-ink-secondary);
+}
+
+.fp-compare-table td {
 	color: var(--color-ink-primary);
 }

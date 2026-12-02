@@ -9,6 +9,8 @@ import type {
 	ApiErrorBody,
 	ApiErrorResponse,
 	AuthMeResponse,
+	BillingInterval,
+	CheckoutResponse,
 	ConfigResponse,
 	FeaturedSolutionsResponse,
 	HealthzResponse,
@@ -18,6 +20,7 @@ import type {
 	NodeSnapshot,
 	PatchSolutionRequest,
 	Player,
+	PortalResponse,
 	PreflightRequest,
 	PreflightResponse,
 	ResumeRequest,
@@ -143,6 +146,14 @@ export function updateAdminUserAccess(
 		`/api/v1/admin/users/${encodeURIComponent(userId)}/access`,
 		req
 	);
+}
+
+export function createBillingCheckout(interval: BillingInterval): Promise<CheckoutResponse> {
+	return apiSend<CheckoutResponse>('POST', '/api/v1/billing/checkout', { interval });
+}
+
+export function createBillingPortal(): Promise<PortalResponse> {
+	return apiSend<PortalResponse>('POST', '/api/v1/billing/portal', {});
 }
 
 export function getFeaturedSolutions(signal?: AbortSignal): Promise<FeaturedSolutionsResponse> {

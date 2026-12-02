@@ -21,6 +21,15 @@ pub async fn config(State(state): State<AppState>) -> Json<Value> {
             "required_for_solve": cfg.mode == Mode::Hosted,
             "providers": cfg.enabled_auth_providers(),
         },
+        "billing": {
+            "enabled": cfg.billing_enabled(),
+            "plans": {
+                "monthly": cfg.billing_enabled()
+                    && cfg.stripe.as_ref().and_then(|s| s.price_id_monthly.as_ref()).is_some(),
+                "annual": cfg.billing_enabled()
+                    && cfg.stripe.as_ref().and_then(|s| s.price_id_annual.as_ref()).is_some(),
+            },
+        },
         "limits": {
             "memory_budget_mb": cfg.memory_budget_mb(),
             "cache_mem_mb": cfg.cache_mem_mb(),

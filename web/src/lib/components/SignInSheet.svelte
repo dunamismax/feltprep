@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import {
 		ApiClientError,
+		createBillingCheckout,
+		createBillingPortal,
 		getAdminOverview,
 		googleAuthStartUrl,
 		updateAdminUserAccess
@@ -11,19 +14,43 @@
 	import { appSession } from '#lib/solver/session.svelte.ts';
 
 	let busy = $state(false);
+	let billingBusy = $state<'checkout' | 'portal' | null>(null);
 	let errorMsg = $state<string | null>(null);
 	let adminOverview = $state<AdminOverviewResponse | null>(null);
 	let adminLoading = $state(false);
 	let adminBusyUserId = $state<string | null>(null);
 
+	const pricingHref = resolve('/pricing');
 	const googleEnabled = $derived(Boolean(appSession.config?.auth.providers.includes('google')));
+	const billingEnabled = $derived(appSession.billingEnabled);
+	const hasMonthlyPlan = $derived(Boolean(appSession.config?.billing?.plans.monthly));
+	const hasAnnualPlan = $derived(Boolean(appSession.config?.billing?.plans.annual));
 	const currentPath = $derived(page.url.pathname + page.url.search);
 	const auth = $derived(appSession.auth);
 	const isOwner = $derived(appSession.isOwner);
+	const subscription = $derived(auth?.subscription ?? null);
 	const storagePct = $derived.by(() => {
 		const s = auth?.storage;
 		if (!s || s.unlimited || s.quota_bytes <= 0) return 0;
 		return Math.min(100, (s.total_bytes / s.quota_bytes) * 100);
+	});
+
+	const tierBadge = $derived.by(() => {
+		if (isOwner) return { label: 'Super Admin · Full Access', cls: '' };
+		const st = subscription?.status;
+		if (st === 'active') return { label: 'Active · Hosted Pro', cls: '' };
+		if (st === 'trialing') return { label: 'Trial · Hosted Pro', cls: '' };
+		if (st === 'past_due') return { label: 'Past Due', cls: 'fp-tier-badge-danger' };
+		if (st === 'canceled') return { label: 'Canceled', cls: 'fp-tier-badge-warn' };
+		return { label: 'Free · Read Examples Only', cls: 'fp-tier-badge-warn' };
+	});
+
+	const periodEndLabel = $derived.by(() => {
+		const raw = subscription?.current_period_end;
+		if (!raw) return null;
+		const dt = new Date(raw);
+		if (Number.isNaN(dt.getTime())) return null;
+		return dt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 	});
 
 	$effect(() => {
@@ -72,6 +99,41 @@
 						: 'Unable to update user access.';
 		} finally {
 			adminBusyUserId = null;
+		}
+	}
+
+	async function handleUpgrade(): Promise<void> {
+		billingBusy = 'checkout';
+		errorMsg = null;
+		try {
+			const interval = hasMonthlyPlan ? 'monthly' : 'annual';
+			const res = await createBillingCheckout(interval);
+			window.location.assign(res.url);
+		} catch (err) {
+			errorMsg =
+				err instanceof ApiClientError
+					? err.message
+					: err instanceof Error
+						? err.message
+						: 'Unable to start Stripe checkout.';
+			billingBusy = null;
+		}
+	}
+
+	async function handleManageBilling(): Promise<void> {
+		billingBusy = 'portal';
+		errorMsg = null;
+		try {
+			const res = await createBillingPortal();
+			window.location.assign(res.url);
+		} catch (err) {
+			errorMsg =
+				err instanceof ApiClientError
+					? err.message
+					: err instanceof Error
+						? err.message
+						: 'Unable to open Stripe billing portal.';
+			billingBusy = null;
 		}
 	}
 
@@ -147,19 +209,26 @@
 							<span class="fp-mono text-sm">{auth.user.email}</span>
 						</div>
 						<div class="flex items-center justify-between gap-2">
-							<span class="fp-label">Access Tier</span>
-							<span class="fp-tier-badge {auth.can_solve ? '' : 'fp-tier-badge-warn'}">
-								{#if isOwner}
-									Super Admin · Full Access
-								{:else if auth.subscription?.status === 'active'}
-									Subscribed · Active
-								{:else if auth.subscription?.status === 'trialing'}
-									Subscribed · Trial
-								{:else}
-									Free · Read Examples Only
-								{/if}
+							<span class="fp-label">Subscription</span>
+							<span class="fp-tier-badge {tierBadge.cls}" data-testid="account-status-badge">
+								{tierBadge.label}
 							</span>
 						</div>
+						{#if !isOwner && subscription && (subscription.plan || periodEndLabel)}
+							<div class="flex items-center justify-between gap-2">
+								<span class="fp-label">Billing Cycle</span>
+								<span class="fp-help num">
+									{#if subscription.plan}
+										{subscription.plan === 'annual' ? 'Annual' : 'Monthly'}
+									{/if}
+									{#if periodEndLabel}
+										{subscription.plan ? ' · ' : ''}{subscription.cancel_at_period_end
+											? `Ends ${periodEndLabel}`
+											: `Renews ${periodEndLabel}`}
+									{/if}
+								</span>
+							</div>
+						{/if}
 						{#if auth.storage}
 							<div class="fp-section-stack gap-1">
 								<div class="flex items-center justify-between gap-2">
@@ -189,6 +258,64 @@
 							</div>
 						{/if}
 					</div>
+
+					{#if !isOwner}
+						<div class="fp-subpanel fp-section-stack gap-2" data-testid="account-billing-controls">
+							<div class="flex items-center justify-between gap-2">
+								<span class="fp-label">Billing</span>
+								<a class="fp-nav-link" href={pricingHref} onclick={handleClose}> Compare plans </a>
+							</div>
+
+							{#if subscription?.status === 'past_due'}
+								<div class="fp-alert fp-alert-error" role="status">
+									<strong>Payment past due.</strong>
+									<p class="m-0 mt-1 text-sm">
+										Server-side solves are paused until your payment method is updated in Stripe
+										Customer Portal.
+									</p>
+								</div>
+							{:else if !auth.can_solve}
+								<p class="fp-help m-0">
+									Browsing curated examples is always open. Upgrade to Hosted Pro to solve custom
+									spots and save private libraries on feltprep.com — or self-host free under MIT.
+								</p>
+							{/if}
+
+							<div class="fp-btn-row">
+								{#if subscription?.has_billing_portal}
+									<button
+										type="button"
+										class="fp-btn fp-btn-secondary fp-btn-sm"
+										data-testid="account-manage-billing"
+										disabled={billingBusy !== null}
+										onclick={handleManageBilling}
+									>
+										{billingBusy === 'portal' ? 'Opening Portal…' : 'Manage Billing'}
+									</button>
+								{/if}
+
+								{#if !auth.can_solve && billingEnabled && (hasMonthlyPlan || hasAnnualPlan)}
+									<button
+										type="button"
+										class="fp-btn fp-btn-primary fp-btn-sm"
+										data-testid="account-upgrade-btn"
+										disabled={billingBusy !== null}
+										onclick={handleUpgrade}
+									>
+										{billingBusy === 'checkout' ? 'Opening Checkout…' : 'Upgrade to Pro'}
+									</button>
+								{:else if !auth.can_solve}
+									<a
+										class="fp-btn fp-btn-secondary fp-btn-sm"
+										href={pricingHref}
+										onclick={handleClose}
+									>
+										View Pricing
+									</a>
+								{/if}
+							</div>
+						</div>
+					{/if}
 
 					{#if isOwner}
 						<div class="fp-subpanel fp-section-stack gap-2" data-testid="admin-overview">
@@ -261,17 +388,6 @@
 						</div>
 					{/if}
 
-					{#if !auth.can_solve}
-						<div class="fp-alert fp-alert-warn">
-							<strong>Subscription required for hosted solves.</strong>
-							<p class="m-0 mt-1 text-sm">
-								Browsing curated examples is always open. Paid subscriptions unlock server-side
-								solving and private libraries on feltprep.com — or clone and self-host free under
-								the MIT License.
-							</p>
-						</div>
-					{/if}
-
 					<div class="fp-btn-row justify-end">
 						<button
 							type="button"
@@ -336,6 +452,7 @@
 					<p class="fp-help m-0">
 						Prefer self-hosting? FeltPrep is MIT-licensed and runs freely on your own hardware in
 						<code>selfhost</code> mode with zero sign-in wall.
+						<a class="underline" href={pricingHref} onclick={handleClose}>Compare plans</a>.
 					</p>
 				</div>
 			{/if}

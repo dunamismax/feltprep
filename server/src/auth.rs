@@ -160,6 +160,9 @@ pub struct UserView {
 pub struct SubscriptionView {
     pub status: String,
     pub current_period_end: Option<DateTime<Utc>>,
+    pub cancel_at_period_end: bool,
+    pub has_billing_portal: bool,
+    pub plan: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -181,6 +184,9 @@ struct SessionLookupRow {
     created_at: DateTime<Utc>,
     sub_status: String,
     current_period_end: Option<DateTime<Utc>>,
+    cancel_at_period_end: bool,
+    has_stripe_customer: bool,
+    stripe_price_id: Option<String>,
 }
 
 pub fn is_entitled(role: &str, sub_status: &str) -> bool {
@@ -195,7 +201,10 @@ pub async fn resolve_session(db: &PgPool, cfg: &Config, headers: &HeaderMap) -> 
     let digest = hash_session_token(&raw);
     let row = sqlx::query_as::<_, SessionLookupRow>(
         "SELECT s.id AS session_id, u.id AS user_id, u.email, u.display_name, u.role, u.created_at, \
-                COALESCE(sub.status, 'none') AS sub_status, sub.current_period_end \
+                COALESCE(sub.status, 'none') AS sub_status, sub.current_period_end, \
+                COALESCE(sub.cancel_at_period_end, false) AS cancel_at_period_end, \
+                (sub.stripe_customer_id IS NOT NULL) AS has_stripe_customer, \
+                sub.stripe_price_id \
          FROM sessions s \
          JOIN users u ON u.id = s.user_id \
          LEFT JOIN subscriptions sub ON sub.user_id = u.id \
@@ -212,6 +221,11 @@ pub async fn resolve_session(db: &PgPool, cfg: &Config, headers: &HeaderMap) -> 
     let effective_role = if cfg.is_owner_email(&r.email) { "owner".to_string() } else { r.role };
     let is_owner = effective_role == "owner";
     let can_solve = is_entitled(&effective_role, &r.sub_status);
+    let plan = r
+        .stripe_price_id
+        .as_deref()
+        .and_then(|pid| cfg.stripe.as_ref().and_then(|s| s.plan_for_price(pid)))
+        .map(str::to_string);
     Ok(Some(AuthSession {
         session_id: r.session_id,
         user: UserView {
@@ -221,7 +235,13 @@ pub async fn resolve_session(db: &PgPool, cfg: &Config, headers: &HeaderMap) -> 
             role: effective_role,
             created_at: r.created_at,
         },
-        subscription: SubscriptionView { status: r.sub_status, current_period_end: r.current_period_end },
+        subscription: SubscriptionView {
+            status: r.sub_status,
+            current_period_end: r.current_period_end,
+            cancel_at_period_end: r.cancel_at_period_end,
+            has_billing_portal: cfg.billing_enabled() && r.has_stripe_customer,
+            plan,
+        },
         is_owner,
         can_solve,
     }))
@@ -355,17 +375,48 @@ pub async fn revoke_session_by_token(db: &PgPool, raw: &str) -> ApiResult<()> {
     Ok(())
 }
 
+#[derive(sqlx::FromRow)]
+struct SubscriptionRow {
+    status: String,
+    current_period_end: Option<DateTime<Utc>>,
+    cancel_at_period_end: bool,
+    has_stripe_customer: bool,
+    stripe_price_id: Option<String>,
+}
+
 /// Loads subscription view for `user_id`.
-pub async fn get_subscription(db: &PgPool, user_id: Uuid) -> ApiResult<SubscriptionView> {
-    let row: Option<(String, Option<DateTime<Utc>>)> =
-        sqlx::query_as("SELECT status, current_period_end FROM subscriptions WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_optional(db)
-            .await
-            .map_err(ApiError::db)?;
+pub async fn get_subscription(db: &PgPool, cfg: &Config, user_id: Uuid) -> ApiResult<SubscriptionView> {
+    let row = sqlx::query_as::<_, SubscriptionRow>(
+        "SELECT status, current_period_end, cancel_at_period_end, \
+                (stripe_customer_id IS NOT NULL) AS has_stripe_customer, stripe_price_id \
+         FROM subscriptions WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::db)?;
     match row {
-        Some((status, current_period_end)) => Ok(SubscriptionView { status, current_period_end }),
-        None => Ok(SubscriptionView { status: "none".to_string(), current_period_end: None }),
+        Some(r) => {
+            let plan = r
+                .stripe_price_id
+                .as_deref()
+                .and_then(|pid| cfg.stripe.as_ref().and_then(|s| s.plan_for_price(pid)))
+                .map(str::to_string);
+            Ok(SubscriptionView {
+                status: r.status,
+                current_period_end: r.current_period_end,
+                cancel_at_period_end: r.cancel_at_period_end,
+                has_billing_portal: cfg.billing_enabled() && r.has_stripe_customer,
+                plan,
+            })
+        }
+        None => Ok(SubscriptionView {
+            status: "none".to_string(),
+            current_period_end: None,
+            cancel_at_period_end: false,
+            has_billing_portal: false,
+            plan: None,
+        }),
     }
 }
 

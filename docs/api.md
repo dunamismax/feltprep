@@ -2,7 +2,7 @@
 
 The HTTP + Server-Sent Events contract between the FeltPrep web studio and the Rust API server (`server/`, binary `feltprep-api`). Every endpoint here is covered by `server/tests/api.rs`.
 
-Status: Phase 1 (`P1.1`–`P1.4`) is complete: health/config/security baseline, preflight/queue/SSE/cancel/resume, solution library/LRU cache/inspection/export/import/curated examples, and Google OAuth 2.0/OIDC-only accounts + hosted subscription & super-admin (`owner`) entitlement gating. Stripe billing endpoints arrive at `P2.6`. Typed TypeScript interfaces mirroring every JSON response live in `web/src/lib/solver/api-types.ts`.
+Status: Phase 1 (`P1.1`–`P1.4`) and Phase 2 billing (`P2.6`) API routes are implemented: health/config/security baseline, preflight/queue/SSE/cancel/resume, solution library/LRU cache/inspection/export/import/curated examples, Google OAuth 2.0/OIDC-only accounts + hosted subscription & super-admin (`owner`) entitlement gating, and hosted Stripe Checkout / Customer Portal / HMAC-verified webhooks. Typed TypeScript interfaces mirroring every JSON response live in `web/src/lib/solver/api-types.ts`.
 
 ## Conventions
 
@@ -265,6 +265,22 @@ Super-admin only (`RequireOwner`: `401` if signed out, `403 forbidden` for non-o
 
 Super-admin only (`RequireOwner`). Body: `{ "subscription_status": "active" | "trialing" | "none" }`. Grants or revokes complimentary solving access for a user account and returns the updated `AdminUserRow`.
 
+## Hosted Stripe billing (`FELTPREP_MODE=hosted`, `P2.6`)
+
+Active strictly when `FELTPREP_MODE=hosted` and `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` are configured. In `selfhost` mode, all three routes return `404 not_found`.
+
+### `POST /api/v1/billing/checkout`
+
+Authenticated hosted user (`401` if signed out, `400 already_entitled` for super-admin owners, `409 already_subscribed` if already `active`/`trialing` with a Stripe customer). Body: `{ "interval": "monthly" | "annual" }`. Creates or reuses the user's `stripe_customer_id` (using a deterministic `Idempotency-Key`), creates a Stripe Checkout Session for the configured price ID, and returns `{ "url": "...", "session_id": "..." }` with `cache-control: no-store`.
+
+### `POST /api/v1/billing/portal`
+
+Authenticated hosted user with an existing `stripe_customer_id` (`401` if signed out, `400 no_billing_account` if no customer exists). Returns `{ "url": "..." }` for Stripe Customer Portal with `cache-control: no-store`.
+
+### `POST /api/v1/billing/webhook`
+
+Exempt from the `Origin` check; authenticated strictly by the `Stripe-Signature` HMAC-SHA256 header computed over `{timestamp}.{raw_body}` with constant-time comparison and configurable replay-window tolerance (`STRIPE_WEBHOOK_TOLERANCE_SECS`, default 300s) before JSON parsing. Deduplicates event IDs atomically in `stripe_webhook_events` and updates `subscriptions` in the same transaction for `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, and `invoice.payment_failed`.
+
 ## Server configuration
 
 | Variable | Default | Meaning |
@@ -280,6 +296,9 @@ Super-admin only (`RequireOwner`). Body: `{ "subscription_status": "active" | "t
 | `FELTPREP_GOOGLE_CLIENT_ID` | unset | Google OIDC client ID (requires `FELTPREP_GOOGLE_CLIENT_SECRET`) |
 | `FELTPREP_GOOGLE_CLIENT_SECRET` | unset | Google OIDC client secret |
 | `FELTPREP_GOOGLE_AUTH_URL` / `TOKEN_URL` / `JWKS_URL` / `ISSUERS` | Google production OIDC endpoints | Optional OIDC endpoint overrides for local/E2E mock OIDC testing |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | unset | Hosted Stripe secret key & webhook signing secret (must be set together; ignored in `selfhost`) |
+| `STRIPE_PRICE_ID_MONTHLY` / `STRIPE_PRICE_ID_ANNUAL` | unset | Hosted Stripe recurring Price IDs for Monthly and Annual Checkout plans (`Q-6`) |
+| `STRIPE_API_BASE` / `STRIPE_WEBHOOK_TOLERANCE_SECS` | `https://api.stripe.com` / `300` | Optional Stripe API base URL (mock testing) and webhook replay tolerance in seconds |
 | `FELTPREP_DATA_DIR` | `./artifacts/data` | `solutions/` and `checkpoints/` live here |
 | `FELTPREP_EXAMPLES_DIR` | auto (`solutions/examples`) | Directory holding bundled featured `.fpsol` examples |
 | `FELTPREP_STATIC_DIR` | unset | Serve the web bundle at `/` (`--static-dir` overrides) |

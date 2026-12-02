@@ -1585,3 +1585,332 @@ async fn selfhost_mode_bypasses_auth_and_subscription_wall() {
     assert_eq!(app.post("/api/v1/preflight", json!({ "config": river_cfg(10) })).await.status, StatusCode::OK);
     app.cleanup().await;
 }
+
+struct MockStripe {
+    base_url: String,
+    customer_creates: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    checkout_prices: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    portal_customers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockStripe {
+    async fn spawn() -> MockStripe {
+        use axum::routing::post as route_post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let customer_creates = Arc::new(AtomicUsize::new(0));
+        let checkout_prices = Arc::new(Mutex::new(Vec::<String>::new()));
+        let portal_customers = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let cc = customer_creates.clone();
+        let cp = checkout_prices.clone();
+        let pc = portal_customers.clone();
+
+        let app = Router::new()
+            .route(
+                "/v1/customers",
+                route_post(move |_body: String| {
+                    let cc = cc.clone();
+                    async move {
+                        let n = cc.fetch_add(1, Ordering::SeqCst) + 1;
+                        axum::Json(json!({ "id": format!("cus_test_{n}") }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/checkout/sessions",
+                route_post(move |body: String| {
+                    let cp = cp.clone();
+                    async move {
+                        let params: std::collections::HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                        if let Some(price) = params.get("line_items[0][price]") {
+                            cp.lock().unwrap().push(price.clone());
+                        }
+                        let idx = cp.lock().unwrap().len();
+                        axum::Json(json!({
+                            "id": format!("cs_test_{idx}"),
+                            "url": format!("https://checkout.stripe.test/session/{idx}")
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/billing_portal/sessions",
+                route_post(move |body: String| {
+                    let pc = pc.clone();
+                    async move {
+                        let params: std::collections::HashMap<String, String> =
+                            url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                        let cust = params.get("customer").cloned().unwrap_or_default();
+                        pc.lock().unwrap().push(cust.clone());
+                        axum::Json(json!({
+                            "url": format!("https://billing.stripe.test/portal/{cust}")
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        MockStripe { base_url: format!("http://{addr}"), customer_creates, checkout_prices, portal_customers, task }
+    }
+
+    fn stripe_config(&self, webhook_secret: &str) -> feltprep_server::config::StripeConfig {
+        feltprep_server::config::StripeConfig {
+            secret_key: "sk_test_mock_secret".into(),
+            webhook_secret: webhook_secret.into(),
+            price_id_monthly: Some("price_monthly_test".into()),
+            price_id_annual: Some("price_annual_test".into()),
+            api_base: self.base_url.clone(),
+            webhook_tolerance_secs: 300,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stripe_checkout_portal_and_webhooks_grant_and_revoke_access_idempotently() {
+    use feltprep_server::routes::billing::sign_stripe_payload;
+    use std::sync::atomic::Ordering;
+
+    let webhook_secret = "whsec_test_feltprep_signing_secret";
+    let oidc = MockGoogleOidc::spawn().await;
+    let stripe = MockStripe::spawn().await;
+    let Some(app) = spawn_app(Mode::Hosted, |c| {
+        c.public_url = "https://feltprep.com".into();
+        c.owner_emails = vec!["stephenvsawyer@gmail.com".into()];
+        c.google = Some(oidc.oauth_config());
+        c.stripe = Some(stripe.stripe_config(webhook_secret));
+    })
+    .await
+    else {
+        oidc.task.abort();
+        stripe.task.abort();
+        return;
+    };
+
+    // 1. /api/v1/config advertises hosted Stripe billing plans.
+    let cfg = app.get("/api/v1/config").await;
+    assert_eq!(cfg.status, StatusCode::OK);
+    assert_eq!(cfg.body["billing"]["enabled"], true);
+    assert_eq!(cfg.body["billing"]["plans"]["monthly"], true);
+    assert_eq!(cfg.body["billing"]["plans"]["annual"], true);
+
+    // 2. Unauthenticated checkout/portal -> 401.
+    assert_eq!(
+        app.post("/api/v1/billing/checkout", json!({ "interval": "monthly" })).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(app.post("/api/v1/billing/portal", json!({})).await.status, StatusCode::UNAUTHORIZED);
+
+    // 3. Super admin does not need a subscription (400 already_entitled).
+    let (owner_cookie, _, _) =
+        oidc.sign_in(&app, "google-owner", "stephenvsawyer@gmail.com", "Stephen Sawyer", "/").await;
+    let owner_checkout =
+        app.post_cookie("/api/v1/billing/checkout", &owner_cookie, json!({ "interval": "monthly" })).await;
+    assert_eq!(owner_checkout.status, StatusCode::BAD_REQUEST);
+    assert_eq!(owner_checkout.body["error"]["code"], "already_entitled");
+
+    // 4. Sign in as a free member: blocked on solve (402), no portal yet (400).
+    let (member_cookie, _, _) = oidc.sign_in(&app, "google-sub-billing", "pro@example.com", "Pro Player", "/").await;
+    let me0 = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me0.body["can_solve"], false);
+    assert_eq!(me0.body["subscription"]["status"], "none");
+    assert_eq!(me0.body["subscription"]["has_billing_portal"], false);
+    let user_id = me0.body["user"]["id"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        app.post_cookie("/api/v1/preflight", &member_cookie, json!({ "config": river_cfg(10) })).await.status,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    let portal_missing = app.post_cookie("/api/v1/billing/portal", &member_cookie, json!({})).await;
+    assert_eq!(portal_missing.status, StatusCode::BAD_REQUEST);
+    assert_eq!(portal_missing.body["error"]["code"], "no_billing_account");
+
+    // 5. Checkout creates a Stripe customer once and reuses it on repeat attempts.
+    let c1 = app.post_cookie("/api/v1/billing/checkout", &member_cookie, json!({ "interval": "monthly" })).await;
+    assert_eq!(c1.status, StatusCode::OK, "{}", c1.body);
+    assert_eq!(c1.body["session_id"], "cs_test_1");
+    assert_eq!(c1.body["url"], "https://checkout.stripe.test/session/1");
+    assert_eq!(stripe.customer_creates.load(Ordering::SeqCst), 1);
+
+    let c2 = app.post_cookie("/api/v1/billing/checkout", &member_cookie, json!({ "interval": "annual" })).await;
+    assert_eq!(c2.status, StatusCode::OK, "{}", c2.body);
+    assert_eq!(stripe.customer_creates.load(Ordering::SeqCst), 1, "must reuse existing stripe_customer_id");
+    assert_eq!(*stripe.checkout_prices.lock().unwrap(), vec!["price_monthly_test", "price_annual_test"]);
+
+    // Helper for raw Stripe webhook posts (includes foreign Origin to verify Origin exemption).
+    let send_webhook = |raw: Vec<u8>, sig: Option<String>| {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/billing/webhook")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ORIGIN, "https://stripe.com");
+        if let Some(s) = sig {
+            builder = builder.header("stripe-signature", s);
+        }
+        app.send(builder.body(Body::from(raw)).unwrap())
+    };
+
+    // 6. Webhook rejects missing, invalid, and expired signatures.
+    let now = chrono::Utc::now().timestamp();
+    let sample_bytes = serde_json::to_vec(&json!({
+        "id": "evt_bad_1",
+        "type": "checkout.session.completed",
+        "data": { "object": {} }
+    }))
+    .unwrap();
+    assert_eq!(send_webhook(sample_bytes.clone(), None).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send_webhook(sample_bytes.clone(), Some(sign_stripe_payload("whsec_wrong", now, &sample_bytes))).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_webhook(sample_bytes.clone(), Some(sign_stripe_payload(webhook_secret, now - 600, &sample_bytes)))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 7. Signed checkout.session.completed grants immediate solve access; replay is idempotent.
+    let checkout_evt = serde_json::to_vec(&json!({
+        "id": "evt_checkout_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_test_1",
+                "mode": "subscription",
+                "customer": "cus_test_1",
+                "subscription": "sub_test_1",
+                "client_reference_id": user_id,
+                "payment_status": "paid"
+            }
+        }
+    }))
+    .unwrap();
+    let sig = sign_stripe_payload(webhook_secret, now, &checkout_evt);
+    let wh1 = send_webhook(checkout_evt.clone(), Some(sig.clone())).await;
+    assert_eq!(wh1.status, StatusCode::OK, "{}", wh1.body);
+    assert_eq!(wh1.body["received"], true);
+    assert_eq!(wh1.body["duplicate"], false);
+
+    // Exact replay is deduplicated cleanly.
+    let wh1_dup = send_webhook(checkout_evt, Some(sig)).await;
+    assert_eq!(wh1_dup.status, StatusCode::OK);
+    assert_eq!(wh1_dup.body["duplicate"], true);
+
+    let me_active = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me_active.body["can_solve"], true);
+    assert_eq!(me_active.body["subscription"]["status"], "active");
+    assert_eq!(me_active.body["subscription"]["has_billing_portal"], true);
+    assert_eq!(
+        app.post_cookie("/api/v1/preflight", &member_cookie, json!({ "config": river_cfg(10) })).await.status,
+        StatusCode::OK
+    );
+
+    // Active subscriber attempting checkout gets 409 already_subscribed, and portal returns 200 URL.
+    let dup_checkout =
+        app.post_cookie("/api/v1/billing/checkout", &member_cookie, json!({ "interval": "monthly" })).await;
+    assert_eq!(dup_checkout.status, StatusCode::CONFLICT);
+    assert_eq!(dup_checkout.body["error"]["code"], "already_subscribed");
+
+    let portal_ok = app.post_cookie("/api/v1/billing/portal", &member_cookie, json!({})).await;
+    assert_eq!(portal_ok.status, StatusCode::OK, "{}", portal_ok.body);
+    assert_eq!(portal_ok.body["url"], "https://billing.stripe.test/portal/cus_test_1");
+    assert_eq!(*stripe.portal_customers.lock().unwrap(), vec!["cus_test_1"]);
+
+    // 8. customer.subscription.updated persists plan, period end, and cancel_at_period_end.
+    let period_end = now + 86_400 * 30;
+    let sub_upd = serde_json::to_vec(&json!({
+        "id": "evt_sub_upd_1",
+        "type": "customer.subscription.updated",
+        "data": {
+            "object": {
+                "id": "sub_test_1",
+                "customer": "cus_test_1",
+                "status": "active",
+                "current_period_end": period_end,
+                "cancel_at_period_end": true,
+                "items": { "data": [{ "price": { "id": "price_annual_test" } }] }
+            }
+        }
+    }))
+    .unwrap();
+    let wh_upd = send_webhook(sub_upd.clone(), Some(sign_stripe_payload(webhook_secret, now, &sub_upd))).await;
+    assert_eq!(wh_upd.status, StatusCode::OK);
+
+    let me_upd = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me_upd.body["subscription"]["status"], "active");
+    assert_eq!(me_upd.body["subscription"]["plan"], "annual");
+    assert_eq!(me_upd.body["subscription"]["cancel_at_period_end"], true);
+    assert!(me_upd.body["subscription"]["current_period_end"].as_str().is_some());
+
+    // 9. invoice.payment_failed immediately marks past_due and revokes solve access (402).
+    let inv_fail = serde_json::to_vec(&json!({
+        "id": "evt_inv_fail_1",
+        "type": "invoice.payment_failed",
+        "data": {
+            "object": {
+                "id": "in_test_1",
+                "customer": "cus_test_1",
+                "subscription": "sub_test_1"
+            }
+        }
+    }))
+    .unwrap();
+    let wh_fail = send_webhook(inv_fail.clone(), Some(sign_stripe_payload(webhook_secret, now, &inv_fail))).await;
+    assert_eq!(wh_fail.status, StatusCode::OK);
+
+    let me_past_due = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me_past_due.body["subscription"]["status"], "past_due");
+    assert_eq!(me_past_due.body["can_solve"], false);
+    assert_eq!(
+        app.post_cookie("/api/v1/preflight", &member_cookie, json!({ "config": river_cfg(10) })).await.status,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // 10. customer.subscription.deleted marks canceled and keeps solve access revoked.
+    let sub_del = serde_json::to_vec(&json!({
+        "id": "evt_sub_del_1",
+        "type": "customer.subscription.deleted",
+        "data": {
+            "object": {
+                "id": "sub_test_1",
+                "customer": "cus_test_1",
+                "status": "canceled"
+            }
+        }
+    }))
+    .unwrap();
+    let wh_del = send_webhook(sub_del.clone(), Some(sign_stripe_payload(webhook_secret, now, &sub_del))).await;
+    assert_eq!(wh_del.status, StatusCode::OK);
+
+    let me_canceled = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me_canceled.body["subscription"]["status"], "canceled");
+    assert_eq!(me_canceled.body["subscription"]["cancel_at_period_end"], false);
+    assert_eq!(me_canceled.body["can_solve"], false);
+
+    oidc.task.abort();
+    stripe.task.abort();
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selfhost_mode_omits_stripe_billing_routes() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    let cfg = app.get("/api/v1/config").await;
+    assert_eq!(cfg.body["billing"]["enabled"], false);
+    assert_eq!(
+        app.post("/api/v1/billing/checkout", json!({ "interval": "monthly" })).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(app.post("/api/v1/billing/portal", json!({})).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.post("/api/v1/billing/webhook", json!({})).await.status, StatusCode::NOT_FOUND);
+    app.cleanup().await;
+}

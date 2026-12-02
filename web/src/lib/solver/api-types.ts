@@ -141,6 +141,13 @@ export interface ConfigResponse {
 		required_for_solve: boolean;
 		providers: string[];
 	};
+	billing: {
+		enabled: boolean;
+		plans: {
+			monthly: boolean;
+			annual: boolean;
+		};
+	};
 	limits: {
 		memory_budget_mb: number;
 		cache_mem_mb: number;
@@ -554,9 +561,23 @@ export interface UserView {
 	created_at: string;
 }
 
+export type BillingInterval = 'monthly' | 'annual';
+
 export interface SubscriptionView {
 	status: SubscriptionStatus;
 	current_period_end: string | null;
+	cancel_at_period_end: boolean;
+	has_billing_portal: boolean;
+	plan: BillingInterval | null;
+}
+
+export interface CheckoutResponse {
+	url: string;
+	session_id: string;
+}
+
+export interface PortalResponse {
+	url: string;
 }
 
 export interface StorageUsage {

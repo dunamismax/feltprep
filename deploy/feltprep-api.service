@@ -42,7 +42,8 @@ Environment=FELTPREP_MAX_QUEUE_LEN=4
 Environment=FELTPREP_CACHE_MEM_MB=512
 # Root-only secrets & hosted config: DATABASE_URL (feltprep_api role),
 # FELTPREP_MODE=hosted, FELTPREP_OWNER_EMAILS=stephenvsawyer@gmail.com,
-# FELTPREP_SESSION_SECRET, and FELTPREP_GOOGLE_CLIENT_ID / SECRET.
+# FELTPREP_SESSION_SECRET, FELTPREP_GOOGLE_CLIENT_ID / SECRET, and optional
+# STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_ID_{MONTHLY,ANNUAL}.
 EnvironmentFile=/etc/web-apps/feltprep/api.env
 Restart=on-failure
 RestartSec=2

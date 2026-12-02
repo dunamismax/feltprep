@@ -22,6 +22,37 @@ pub struct GoogleOAuthConfig {
     pub issuers: Vec<String>,
 }
 
+/// Stripe hosted billing configuration (`P2.6`, `Q-6`), active only when `FELTPREP_MODE=hosted`.
+#[derive(Clone, Debug)]
+pub struct StripeConfig {
+    pub secret_key: String,
+    pub webhook_secret: String,
+    pub price_id_monthly: Option<String>,
+    pub price_id_annual: Option<String>,
+    pub api_base: String,
+    pub webhook_tolerance_secs: i64,
+}
+
+impl StripeConfig {
+    pub fn price_for_interval(&self, interval: &str) -> Option<&str> {
+        match interval {
+            "monthly" => self.price_id_monthly.as_deref(),
+            "annual" => self.price_id_annual.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn plan_for_price(&self, price_id: &str) -> Option<&'static str> {
+        if self.price_id_monthly.as_deref() == Some(price_id) {
+            Some("monthly")
+        } else if self.price_id_annual.as_deref() == Some(price_id) {
+            Some("annual")
+        } else {
+            None
+        }
+    }
+}
+
 /// The two deployment modes (D-14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -105,6 +136,8 @@ pub struct Config {
     pub owner_emails: Vec<String>,
     /// Google OIDC client credentials (`Sign in with Google`, sole hosted sign-in provider).
     pub google: Option<GoogleOAuthConfig>,
+    /// Stripe subscription & webhook credentials (active only under `FELTPREP_MODE=hosted`).
+    pub stripe: Option<StripeConfig>,
     /// Seconds a finished job stays in memory for status and SSE replay.
     pub job_retention_secs: u64,
     /// Seconds between SSE keepalive comments.
@@ -191,6 +224,24 @@ impl Config {
             }
         };
 
+        let stripe = match (var("STRIPE_SECRET_KEY"), var("STRIPE_WEBHOOK_SECRET")) {
+            (Some(secret_key), Some(webhook_secret)) => Some(StripeConfig {
+                secret_key,
+                webhook_secret,
+                price_id_monthly: var("STRIPE_PRICE_ID_MONTHLY"),
+                price_id_annual: var("STRIPE_PRICE_ID_ANNUAL"),
+                api_base: var("STRIPE_API_BASE")
+                    .unwrap_or_else(|| "https://api.stripe.com".into())
+                    .trim_end_matches('/')
+                    .to_string(),
+                webhook_tolerance_secs: parse_num(&var, "STRIPE_WEBHOOK_TOLERANCE_SECS", 300)?,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err("STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET must both be set together".into());
+            }
+        };
+
         let cfg = Config {
             mode,
             bind,
@@ -228,6 +279,7 @@ impl Config {
             session_ttl_secs: session_ttl_days.saturating_mul(86_400),
             owner_emails,
             google,
+            stripe,
             job_retention_secs: parse_num(&var, "FELTPREP_JOB_RETENTION_SECS", 3600)?,
             sse_keepalive_secs: parse_num(&var, "FELTPREP_SSE_KEEPALIVE_SECS", 15)?,
         };
@@ -273,7 +325,17 @@ impl Config {
         if self.sse_keepalive_secs == 0 {
             return Err("FELTPREP_SSE_KEEPALIVE_SECS must be at least 1".into());
         }
+        if let Some(s) = &self.stripe {
+            if s.webhook_tolerance_secs <= 0 {
+                return Err("STRIPE_WEBHOOK_TOLERANCE_SECS must be positive".into());
+            }
+            Url::parse(&s.api_base).map_err(|e| format!("STRIPE_API_BASE: {e}"))?;
+        }
         Ok(())
+    }
+
+    pub fn billing_enabled(&self) -> bool {
+        self.mode == Mode::Hosted && self.stripe.is_some()
     }
 
     pub fn is_owner_email(&self, normalized_email: &str) -> bool {
@@ -431,5 +493,29 @@ mod tests {
 
         let unconfigured = cfg(&[("DATABASE_URL", "x"), ("FELTPREP_MODE", "hosted")]).unwrap();
         assert!(unconfigured.enabled_auth_providers().is_empty());
+        assert!(!unconfigured.billing_enabled());
+
+        assert!(cfg(&[("DATABASE_URL", "x"), ("STRIPE_SECRET_KEY", "sk_test_1")]).unwrap_err().contains("STRIPE_"));
+        let billed = cfg(&[
+            ("DATABASE_URL", "x"),
+            ("FELTPREP_MODE", "hosted"),
+            ("STRIPE_SECRET_KEY", "sk_test_1"),
+            ("STRIPE_WEBHOOK_SECRET", "whsec_test_1"),
+            ("STRIPE_PRICE_ID_MONTHLY", "price_m"),
+            ("STRIPE_PRICE_ID_ANNUAL", "price_a"),
+        ])
+        .unwrap();
+        assert!(billed.billing_enabled());
+        assert_eq!(billed.stripe.as_ref().unwrap().price_for_interval("monthly"), Some("price_m"));
+        assert_eq!(billed.stripe.as_ref().unwrap().plan_for_price("price_a"), Some("annual"));
+
+        let selfhost_with_stripe = cfg(&[
+            ("DATABASE_URL", "x"),
+            ("FELTPREP_MODE", "selfhost"),
+            ("STRIPE_SECRET_KEY", "sk_test_1"),
+            ("STRIPE_WEBHOOK_SECRET", "whsec_test_1"),
+        ])
+        .unwrap();
+        assert!(!selfhost_with_stripe.billing_enabled(), "selfhost mode never enables Stripe billing");
     }
 }

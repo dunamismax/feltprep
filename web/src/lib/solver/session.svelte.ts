@@ -39,6 +39,14 @@ class AppSessionStore {
 		return this.auth.can_solve;
 	}
 
+	get billingEnabled(): boolean {
+		return Boolean(this.config?.billing?.enabled);
+	}
+
+	get hasBillingPortal(): boolean {
+		return Boolean(this.auth?.subscription?.has_billing_portal);
+	}
+
 	async ensureLoaded(): Promise<void> {
 		if (this.loaded) return;
 		return this.refresh();
