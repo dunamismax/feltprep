@@ -16,6 +16,14 @@ hashes refer to `main`.
 
 ### Handoff moved from BUILD.md on 2026-12-02
 
+**2026-12-02 · Provisioned `ubuntu-vm` and launched `https://feltprep.com` live (`P2.5`, awaiting Google OAuth credentials).**
+- **Production deploy pipeline & server polish (`2848882`..`b31c12d`):** Added `DB_OWNER_ROLE` `SET ROLE` support in `feltprep-api migrate` and `./REVISION` reading in `Config::from_env`; wrote `deploy/{setup-database.sh,feltprep-api.service,feltprep.com.caddy,update.sh,smoke.sh}` (all `shellcheck`-clean) and `web/e2e/live.live.ts`. Verified locally (206 Rust release tests with PG 18, 17 Vitest, 19/19 Chromium desktop+mobile E2E).
+- **Live on `https://feltprep.com` (`b31c12d`):** Provisioned PostgreSQL 18 (`feltprep` + `feltprep_test`, 4 least-privilege SCRAM roles, `/etc/web-apps/feltprep/{api,migration,test}.env`), deployed via `deploy/update.sh` with candidate check on `:4400`, systemd sandbox `1.6 OK` (`~8 MiB` idle RSS), Caddy TLS + strict CSP + SSE proxy + rate limits, and 3 seeded featured examples in `/var/lib/private/feltprep/solutions/`.
+- **Verified live & registered backups:** `deploy/smoke.sh https://feltprep.com` passed, `pnpm e2e:live` passed **15/15** across Chromium, Chromium Phone, Firefox, WebKit, and WebKit Phone (featured examples public, unauth `POST /api/v1/solves` -> `401`, zero axe serious/critical issues), sibling sites `rivermindpoker.com` & `hollerkey.com` confirmed healthy, and `feltprep` registered in `ubuntu-vm-backup` (`2fca04c`, verified with `application_archives.py`).
+- **Next / waiting on owner:** Add `FELTPREP_GOOGLE_CLIENT_ID` & `FELTPREP_GOOGLE_CLIENT_SECRET` (redirect URI `https://feltprep.com/api/v1/auth/google/callback`) to `/etc/web-apps/feltprep/api.env`, restart `feltprep-api`, verify live Google Sign-In as `stephenvsawyer@gmail.com`, register `feltprep.com` in `status.dunamismax.com`, and get Owner gate approval for `P2.6` Stripe pricing/keys.
+
+### Handoff moved from BUILD.md on 2026-12-02
+
 **2026-12-02 · Switched hosted auth to Google OAuth ONLY, added full Super Admin (`stephenvsawyer@gmail.com`), and archived green `P2.1`–`P2.4`.**
 - **Archived green `P2.1`–`P2.4`:** CI passed 100% on `f4a1e99` ([run 46890966401](https://github.com/dunamismax/feltprep/actions/runs/46890966401), including all 5 Playwright browsers); `P2.1`–`P2.4` and older handoff moved verbatim to `docs/build-history.md`.
 - **Google OAuth ONLY (`D-14`, `Q-7` & `Q-8` settled):** Permanently removed email OTP/magic-link routes, `server/src/email.rs`, `lettre` crate, `FELTPREP_SMTP_*`, and `/auth/verify`, adding forward migration `0004_google_oauth_only.sql` (`DROP TABLE email_login_tokens`, tighten `oauth_identities.provider = 'google'`). Updated `SignInSheet` to a focused **Continue with Google** flow only.
