@@ -566,7 +566,7 @@
 		if (!detail) return;
 		if (appSession.isHosted && !appSession.canSolve) {
 			appSession.openSignIn(
-				'Sign in with an active subscription to run Solve Deeper on feltprep.com.'
+				'Sign in with Google and hold an active subscription to run Solve Deeper on feltprep.com.'
 			);
 			return;
 		}

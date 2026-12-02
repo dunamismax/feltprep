@@ -28,7 +28,7 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 - **Server-native Rust engine with live exploitability & cancel.** Multi-threaded Discounted CFR runs natively on the server, streaming live **measured exploitability** (or **NashConv** for tournament ICM) from an independent best-response calculator, with instant Cancel and Solve Deeper.
 - **Save and reopen instantaneously.** Solutions persist in compact compressed binary archives (`.fpsol`) indexed in PostgreSQL 18 for instant tree browsing, with full import/export compatibility with `ucsandman/postflop` JSON v1/v2/v3.
 - **Built for real study.** Interactive node locking with instant max-exploit best-response previews, side-by-side comparisons (ranges, sizings, locks, ChipEV vs ICM), hand-category & equity-distribution analytics, practice drills, and aggregate flop reports across canonical flop subsets (25 / 47 / 95 / 184 / 1,755 flops).
-- **Self-host free, or subscribe on `feltprep.com`.** Anyone can clone this MIT-licensed repository and run FeltPrep freely on their own server (`FELTPREP_MODE=selfhost`). On the hosted `feltprep.com` site (`FELTPREP_MODE=hosted`), browsing curated pre-solved examples is open to everyone, while server-side solving and private saved libraries require signing in (Google or email) with a paid subscription — zero public visitor solves run on the hosted server.
+- **Self-host free, or subscribe on `feltprep.com`.** Anyone can clone this MIT-licensed repository and run FeltPrep freely on their own server (`FELTPREP_MODE=selfhost`). On the hosted `feltprep.com` site (`FELTPREP_MODE=hosted`), browsing curated pre-solved examples is open to everyone, while server-side solving and private saved libraries require Sign in with Google plus a paid subscription — zero public visitor solves run on the hosted server.
 
 ### What it is not
 
@@ -45,7 +45,7 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 | Phase | What | Status |
 | --- | --- | --- |
 | 0 | Baseline, measurements, and repository foundation: upstream seed, river/turn/flop benchmarks, server-ready engine APIs + `.fpsol`, CI, SvelteKit 3 + Svelte 5 + design kit | Done (`P0.1`–`P0.4`) |
-| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Google OAuth + email login + hosted subscription guard | Done (`P1.1`–`P1.4`) |
+| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Sign in with Google OAuth + hosted subscription & super-admin guard | Done (`P1.1`–`P1.4`) |
 | 2 | First complete workflow, live launch at `feltprep.com` & Stripe billing: Study Workbench, one-screen Custom Setup, Save/Reopen Library + Sign-in UI, River/Turn/Flop E2E, live `hosted` deploy on `ubuntu-vm`, Stripe subscriptions & portal | **In progress** (`P2.1`–`P2.4` done; `P2.5` live launch next) |
 | 3 | Best-in-class study tools: Studio Range Editor, interactive Node Locking + instant Max-Exploit BR, Side-by-Side Compare + ChipEV vs ICM, Hand Categories / Equity / Blockers, Trainer | Planned |
 | 4 | Aggregate flop reports: canonical subsets (25/47/95/184/1,755 flops), crash-resumable batch runner, texture & hand-class grouping, report comparison, best-size sweep | Planned |

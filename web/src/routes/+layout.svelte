@@ -71,8 +71,11 @@
 					title="Open account and subscription status"
 				>
 					<span>{appSession.auth.user.email}</span>
-					<span class="fp-tier-badge {appSession.canSolve ? '' : 'fp-tier-badge-warn'}">
-						{appSession.auth.user.role === 'owner' ? 'Owner' : appSession.canSolve ? 'Pro' : 'Free'}
+					<span
+						class="fp-tier-badge {appSession.canSolve ? '' : 'fp-tier-badge-warn'}"
+						title={appSession.isOwner ? 'Super Admin — full site access' : undefined}
+					>
+						{appSession.isOwner ? 'Super Admin' : appSession.canSolve ? 'Pro' : 'Free'}
 					</span>
 				</button>
 			{:else}

@@ -28,6 +28,10 @@ class AppSessionStore {
 		return (this.auth?.mode ?? this.config?.mode) === 'hosted';
 	}
 
+	get isOwner(): boolean {
+		return Boolean(this.auth?.is_owner || this.auth?.user?.role === 'owner');
+	}
+
 	get canSolve(): boolean {
 		if (!this.auth) {
 			return this.config ? !this.config.auth.required_for_solve : true;

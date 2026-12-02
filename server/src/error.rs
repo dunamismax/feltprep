@@ -43,8 +43,12 @@ impl ApiError {
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-            "sign in with an active subscription to solve on this server, or self-host FeltPrep free under MIT",
+            "sign in with Google and hold an active subscription to solve on this server, or self-host FeltPrep free under MIT",
         )
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::FORBIDDEN, "forbidden", message)
     }
 
     pub fn subscription_required() -> ApiError {

@@ -19,7 +19,7 @@ Direct dependencies of the API server crate. Their transitive dependencies are p
 | `futures-util` | `0.3.34` | MIT OR Apache-2.0 | normal | SSE event stream construction |
 | `rayon` | `1.12.0` | MIT OR Apache-2.0 | normal | Dedicated bounded solver thread pool |
 | `serde` / `serde_json` | `1.0.229` / `1.0.151` | MIT OR Apache-2.0 | normal | JSON request and response bodies |
-| `sha2` | `0.11.3` | MIT OR Apache-2.0 | normal | Salted IP hashing, session/OTP/magic-link token digests, PKCE `S256` |
+| `sha2` | `0.11.3` | MIT OR Apache-2.0 | normal | Salted IP hashing, session token digests, PKCE `S256` |
 | `sqlx` | `0.9.1` | MIT OR Apache-2.0 | normal | PostgreSQL 18 pool and embedded migrations |
 | `tokio` | `1.54.1` | MIT | normal | Async runtime, signals, blocking-task bridge |
 | `tower` / `tower-http` | `0.5.3` / `0.7.1` | MIT | normal | Middleware plumbing and request tracing |
@@ -28,10 +28,9 @@ Direct dependencies of the API server crate. Their transitive dependencies are p
 | `base64` | `0.22.1` | MIT OR Apache-2.0 | normal | Base64url encoding for session cookies, PKCE `S256`, and signed OAuth state (`P1.4`) |
 | `hmac` | `0.13.0` | MIT OR Apache-2.0 | normal | HMAC-SHA256 signing for OAuth `state`/`nonce`/PKCE cookies (`P1.4`) |
 | `jsonwebtoken` | `12.0.0` | MIT | normal | Google OIDC `id_token` JWKS cryptographic verification (`P1.4`) |
-| `lettre` | `0.11.24` | MIT | normal | Async SMTP delivery for email OTP & magic-link sign-in (`P1.4`) |
-| `rand` | `0.10.4` | MIT OR Apache-2.0 | normal | OS CSPRNG for session tokens, 6-digit OTPs, magic links, and PKCE verifiers (`P1.4`) |
+| `rand` | `0.10.4` | MIT OR Apache-2.0 | normal | OS CSPRNG for session tokens, OAuth state/nonce, and PKCE verifiers (`P1.4`) |
 | `reqwest` | `0.13.5` | MIT OR Apache-2.0 | normal | Async rustls HTTP client for Google OIDC token exchange and JWKS fetch (`P1.4`) |
-| `subtle` | `2.6.1` | BSD-3-Clause | normal | Constant-time comparisons for OTP/token hashes, nonces, and HMAC tags (`P1.4`) |
+| `subtle` | `2.6.1` | BSD-3-Clause | normal | Constant-time comparisons for nonces, state tokens, and HMAC tags (`P1.4`) |
 | `url` | `2.5.9` | MIT OR Apache-2.0 | normal | Safe URL construction for OAuth redirects and public-origin checks (`P1.4`) |
 | `http-body-util` | `0.1.5` | MIT | dev | Reading response and SSE bodies in integration tests |
 | `tempfile` | `3.27.0` | MIT OR Apache-2.0 | dev | Throwaway data and static directories in tests |

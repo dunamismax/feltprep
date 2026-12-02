@@ -155,20 +155,15 @@ pub async fn create(
     let storage = req.storage.unwrap_or(Storage::F32);
     let stats = measure(&state, req.config.clone()).await?;
     let est = admission_bytes(&stats, storage, false);
+    let quota_bytes = caller.effective_quota_bytes(state.config().user_storage_bytes);
     if est <= state.config().max_solve_mem_bytes {
-        crate::store::ensure_quota_room(
-            state.db(),
-            &state.config().data_dir,
-            caller.user_id,
-            1,
-            state.config().user_storage_bytes,
-        )
-        .await?;
+        crate::store::ensure_quota_room(state.db(), &state.config().data_dir, caller.user_id, 1, quota_bytes).await?;
     }
     let job = state
         .jobs()
         .submit(NewJob {
             owner: caller.user_id,
+            user_quota_bytes: quota_bytes,
             kind: JobKind::Solve,
             iterations_budget: req.config.max_iterations,
             config: req.config,
@@ -399,20 +394,15 @@ pub async fn resume(
     let storage = storage_of(&sol_row.storage_mode);
     let stats = measure(&state, cfg.clone()).await?;
     let est = admission_bytes(&stats, storage, true);
+    let quota_bytes = caller.effective_quota_bytes(state.config().user_storage_bytes);
     if est <= state.config().max_solve_mem_bytes {
-        crate::store::ensure_quota_room(
-            state.db(),
-            &state.config().data_dir,
-            caller.user_id,
-            1,
-            state.config().user_storage_bytes,
-        )
-        .await?;
+        crate::store::ensure_quota_room(state.db(), &state.config().data_dir, caller.user_id, 1, quota_bytes).await?;
     }
     let job = state
         .jobs()
         .submit(NewJob {
             owner: caller.user_id,
+            user_quota_bytes: quota_bytes,
             kind: JobKind::Resume { parent: solution_id },
             config: cfg,
             storage,

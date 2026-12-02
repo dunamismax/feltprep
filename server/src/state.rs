@@ -9,7 +9,6 @@ use tokio::sync::{watch, Mutex, Semaphore};
 
 use crate::cache::SolutionCache;
 use crate::config::Config;
-use crate::email::EmailService;
 use crate::jobs::JobManager;
 use crate::security::RateLimiter;
 
@@ -30,7 +29,6 @@ struct Inner {
     jobs: JobManager,
     cache: SolutionCache,
     limiter: RateLimiter,
-    email: EmailService,
     http: reqwest::Client,
     jwks: Mutex<Option<CachedJwks>>,
     started: Instant,
@@ -39,13 +37,7 @@ struct Inner {
 }
 
 impl AppState {
-    pub fn new(
-        config: Config,
-        db: PgPool,
-        jobs: JobManager,
-        email: EmailService,
-        shutdown: watch::Receiver<bool>,
-    ) -> AppState {
+    pub fn new(config: Config, db: PgPool, jobs: JobManager, shutdown: watch::Receiver<bool>) -> AppState {
         let limiter = RateLimiter::new(
             config.rate_limit_per_min,
             config.compute_rate_limit_per_min,
@@ -63,7 +55,6 @@ impl AppState {
             jobs,
             cache,
             limiter,
-            email,
             http,
             jwks: Mutex::new(None),
             started: Instant::now(),
@@ -86,9 +77,6 @@ impl AppState {
     }
     pub fn limiter(&self) -> &RateLimiter {
         &self.0.limiter
-    }
-    pub fn email(&self) -> &EmailService {
-        &self.0.email
     }
     pub fn http(&self) -> &reqwest::Client {
         &self.0.http

@@ -11,7 +11,7 @@ use rand::Rng;
 use serde::Serialize;
 use url::Url;
 
-/// Google OAuth 2.0 / OIDC configuration (`P1.4`).
+/// Google OAuth 2.0 / OIDC configuration (`D-14`: Sign in with Google is the sole hosted sign-in provider).
 #[derive(Clone, Debug)]
 pub struct GoogleOAuthConfig {
     pub client_id: String,
@@ -20,16 +20,6 @@ pub struct GoogleOAuthConfig {
     pub token_url: String,
     pub jwks_url: String,
     pub issuers: Vec<String>,
-}
-
-/// Optional SMTP delivery settings for email OTP / magic-link sign-in (`Q-7`).
-#[derive(Clone, Debug)]
-pub struct SmtpConfig {
-    pub host: String,
-    pub port: u16,
-    pub user: Option<String>,
-    pub pass: Option<String>,
-    pub from: String,
 }
 
 /// The two deployment modes (D-14).
@@ -103,7 +93,7 @@ pub struct Config {
     pub compute_rate_limit_per_min: u32,
     /// Auth initiation / verification requests per minute per client (`P1.4`).
     pub auth_rate_limit_per_min: u32,
-    /// Public base URL (used for OAuth callback redirects, magic links, and cookie `Secure` flag).
+    /// Public base URL (used for Google OAuth callback redirects and cookie `Secure` flag).
     pub public_url: String,
     /// Whether auth cookies carry the `Secure` attribute (true outside loopback or under `https://`).
     pub cookie_secure: bool,
@@ -111,12 +101,10 @@ pub struct Config {
     pub session_secret: Vec<u8>,
     /// Session lifetime in seconds (default 30 days).
     pub session_ttl_secs: u64,
-    /// Normalized lowercase emails automatically promoted to the `owner` role (`D-14`).
+    /// Normalized lowercase emails automatically promoted to the super-admin `owner` role (`D-14`).
     pub owner_emails: Vec<String>,
-    /// Optional Google OIDC client credentials (`Sign in with Google`).
+    /// Google OIDC client credentials (`Sign in with Google`, sole hosted sign-in provider).
     pub google: Option<GoogleOAuthConfig>,
-    /// Optional SMTP server for transactional sign-in emails (`Q-7`); omitted -> dev log transport.
-    pub smtp: Option<SmtpConfig>,
     /// Seconds a finished job stays in memory for status and SSE replay.
     pub job_retention_secs: u64,
     /// Seconds between SSE keepalive comments.
@@ -196,17 +184,6 @@ impl Config {
             }
         };
 
-        let smtp = match var("FELTPREP_SMTP_HOST") {
-            Some(host) => Some(SmtpConfig {
-                host,
-                port: parse_num(&var, "FELTPREP_SMTP_PORT", 587)?,
-                user: var("FELTPREP_SMTP_USER"),
-                pass: var("FELTPREP_SMTP_PASS"),
-                from: var("FELTPREP_SMTP_FROM").unwrap_or_else(|| "FeltPrep <noreply@feltprep.com>".into()),
-            }),
-            None => None,
-        };
-
         let cfg = Config {
             mode,
             bind,
@@ -244,7 +221,6 @@ impl Config {
             session_ttl_secs: session_ttl_days.saturating_mul(86_400),
             owner_emails,
             google,
-            smtp,
             job_retention_secs: parse_num(&var, "FELTPREP_JOB_RETENTION_SECS", 3600)?,
             sse_keepalive_secs: parse_num(&var, "FELTPREP_SSE_KEEPALIVE_SECS", 15)?,
         };
@@ -301,12 +277,11 @@ impl Config {
         if self.mode != Mode::Hosted {
             return Vec::new();
         }
-        let mut providers = Vec::new();
         if self.google.is_some() {
-            providers.push("google");
+            vec!["google"]
+        } else {
+            Vec::new()
         }
-        providers.push("email");
-        providers
     }
 
     pub fn memory_budget_mb(&self) -> u64 {
@@ -420,12 +395,17 @@ mod tests {
             ("DATABASE_URL", "x"),
             ("FELTPREP_MODE", "hosted"),
             ("FELTPREP_PUBLIC_URL", "https://feltprep.com/"),
-            ("FELTPREP_OWNER_EMAILS", "Owner@FeltPrep.com, admin@feltprep.com"),
+            ("FELTPREP_OWNER_EMAILS", "StephenVSawyer@gmail.com"),
+            ("FELTPREP_GOOGLE_CLIENT_ID", "cid"),
+            ("FELTPREP_GOOGLE_CLIENT_SECRET", "csec"),
         ])
         .unwrap();
         assert!(prod.cookie_secure, "https public URL enables Secure cookies");
         assert_eq!(prod.public_url, "https://feltprep.com");
-        assert!(prod.is_owner_email("owner@feltprep.com"));
-        assert_eq!(prod.enabled_auth_providers(), vec!["email"]);
+        assert!(prod.is_owner_email("stephenvsawyer@gmail.com"));
+        assert_eq!(prod.enabled_auth_providers(), vec!["google"]);
+
+        let unconfigured = cfg(&[("DATABASE_URL", "x"), ("FELTPREP_MODE", "hosted")]).unwrap();
+        assert!(unconfigured.enabled_auth_providers().is_empty());
     }
 }

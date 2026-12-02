@@ -158,8 +158,15 @@ async fn serve(config: Config) -> Result<(), String> {
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let email = feltprep_server::email::EmailService::from_config(config.smtp.as_ref())?;
     let bind = config.bind;
+    if config.mode == feltprep_server::config::Mode::Hosted && config.google.is_none() {
+        tracing::warn!(
+            "hosted mode started without FELTPREP_GOOGLE_CLIENT_ID / FELTPREP_GOOGLE_CLIENT_SECRET; Sign in with Google is disabled"
+        );
+    }
+    if config.mode == feltprep_server::config::Mode::Hosted && config.owner_emails.is_empty() {
+        tracing::warn!("hosted mode started without FELTPREP_OWNER_EMAILS; no super-admin account configured");
+    }
     tracing::info!(
         %bind,
         mode = config.mode.as_str(),
@@ -168,7 +175,7 @@ async fn serve(config: Config) -> Result<(), String> {
         memory_budget_mb = config.memory_budget_mb(),
         "feltprep-api starting"
     );
-    let state = AppState::new(config, pool.clone(), jobs.clone(), email, shutdown_rx);
+    let state = AppState::new(config, pool.clone(), jobs.clone(), shutdown_rx);
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("cannot bind {bind}: {e}"))?;
 

@@ -564,26 +564,45 @@ export interface StorageUsage {
 	checkpoint_bytes: number;
 	total_bytes: number;
 	quota_bytes: number;
+	unlimited: boolean;
 }
 
 export interface AuthMeResponse {
 	mode: ServerMode;
 	authenticated: boolean;
+	is_owner: boolean;
 	can_solve: boolean;
 	user: UserView | null;
 	subscription: SubscriptionView | null;
 	storage: StorageUsage | null;
 }
 
-export interface EmailStartRequest {
+export interface AdminUserRow {
+	id: string;
 	email: string;
-	next?: string;
+	display_name: string;
+	role: UserRole;
+	subscription_status: SubscriptionStatus;
+	can_solve: boolean;
+	solution_count: number;
+	storage_bytes: number;
+	created_at: string;
 }
 
-export interface EmailStartResponse {
-	sent: boolean;
-	expires_in_secs: number;
-	message: string;
+export interface AdminOverviewResponse {
+	total_users: number;
+	owner_users: number;
+	active_subscriptions: number;
+	private_solutions: number;
+	featured_solutions: number;
+	total_solution_bytes: number;
+	total_checkpoint_bytes: number;
+	total_jobs: number;
+	active_solves: number;
+	queued_solves: number;
+	users: AdminUserRow[];
 }
 
-export type EmailVerifyRequest = { email: string; code: string } | { token: string };
+export interface UpdateUserAccessRequest {
+	subscription_status: 'active' | 'trialing' | 'none';
+}

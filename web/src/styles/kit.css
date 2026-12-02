@@ -1298,11 +1298,72 @@ a:hover {
 .fp-modal {
 	width: 100%;
 	max-width: 28rem;
+	max-height: 90vh;
+	overflow-y: auto;
 	background-color: var(--color-surface);
 	border: 1px solid var(--color-border-strong);
 	border-radius: 0.875rem;
 	padding: 1.25rem;
 	box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+.fp-modal-wide {
+	max-width: 34rem;
+}
+
+.fp-google-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.55rem;
+	padding: 0.65rem 1rem;
+	font-weight: 700;
+}
+
+.fp-google-icon {
+	flex-shrink: 0;
+}
+
+.fp-admin-stats {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 0.45rem;
+}
+
+@media (max-width: 520px) {
+	.fp-admin-stats {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+.fp-admin-stat {
+	display: flex;
+	flex-direction: column;
+	gap: 0.1rem;
+	padding: 0.45rem 0.55rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-canvas);
+	border: 1px solid var(--color-border-subtle);
+}
+
+.fp-admin-user-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	max-height: 12rem;
+	overflow-y: auto;
+	padding-top: 0.2rem;
+}
+
+.fp-admin-user-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+	padding: 0.45rem 0.55rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-canvas);
+	border: 1px solid var(--color-border-subtle);
 }
 
 .fp-modal-head {

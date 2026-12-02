@@ -2,7 +2,7 @@
 
 The HTTP + Server-Sent Events contract between the FeltPrep web studio and the Rust API server (`server/`, binary `feltprep-api`). Every endpoint here is covered by `server/tests/api.rs`.
 
-Status: Phase 1 (`P1.1`–`P1.4`) is complete: health/config/security baseline, preflight/queue/SSE/cancel/resume, solution library/LRU cache/inspection/export/import/curated Turn example, and user accounts/Google OAuth/email login/hosted subscription entitlement gating. Stripe billing endpoints arrive at `P2.6`. Typed TypeScript interfaces mirroring every JSON response live in `web/src/lib/solver/api-types.ts`.
+Status: Phase 1 (`P1.1`–`P1.4`) is complete: health/config/security baseline, preflight/queue/SSE/cancel/resume, solution library/LRU cache/inspection/export/import/curated examples, and Google OAuth 2.0/OIDC-only accounts + hosted subscription & super-admin (`owner`) entitlement gating. Stripe billing endpoints arrive at `P2.6`. Typed TypeScript interfaces mirroring every JSON response live in `web/src/lib/solver/api-types.ts`.
 
 ## Conventions
 
@@ -22,10 +22,10 @@ Status: Phase 1 (`P1.1`–`P1.4`) is complete: health/config/security baseline, 
 | 400 | `bad_request` | Malformed JSON or missing OAuth callback parameters |
 | 400 | `oauth_state_mismatch` | Missing, tampered, or mismatched Google OAuth `state` cookie |
 | 401 | `unauthenticated` | `hosted` mode without a valid `fp_session` cookie |
-| 401 | `invalid_code` | Incorrect, expired, or already-used email OTP or magic-link token |
 | 401 | `invalid_id_token` | Google OIDC `id_token` failed signature, issuer, audience, expiry, or `nonce` check |
 | 402 | `subscription_required` | Signed in under `hosted` mode without an active/trialing subscription or `owner` role |
 | 403 | `email_not_verified` | Google account email is not verified |
+| 403 | `forbidden` | Non-owner account attempted to access a super-admin `/api/v1/admin/*` route |
 | 403 | `forbidden_origin` | Unsafe method from a foreign `Origin`, or `Sec-Fetch-Site: cross-site` without one |
 | 403 | `featured_read_only` | Attempt to `PATCH` or `DELETE` a bundled `is_featured = true` example |
 | 404 | `not_found` | Unknown endpoint, unknown node, or a job or solution that does not exist for this caller |
@@ -46,12 +46,12 @@ Status: Phase 1 (`P1.1`–`P1.4`) is complete: health/config/security baseline, 
 
 `FELTPREP_MODE=selfhost` (default): the local operator bypasses accounts and subscriptions cleanly; private jobs and solutions carry `user_id = NULL`.
 
-`FELTPREP_MODE=hosted` (`feltprep.com`): `/healthz`, `/api/v1/config`, `/api/v1/auth/*`, `/api/v1/solutions/featured`, and read/inspection/export endpoints targeting bundled `is_featured = true` examples are public so visitors can study immediately on first paint (`D-5`). Every compute endpoint (`preflight`, `solves`, `resume`, `import`) and private solution mutation (`PATCH`/`DELETE`) requires a valid `fp_session` cookie (`401 unauthenticated` if signed out) AND either an active/trialing subscription or the `owner` role (`FELTPREP_OWNER_EMAILS`, else `402 subscription_required`). Private solutions and jobs enforce `row.user_id == session.user_id`, returning `404` for other users' IDs.
+`FELTPREP_MODE=hosted` (`feltprep.com`): `/healthz`, `/api/v1/config`, `/api/v1/auth/*`, `/api/v1/solutions/featured`, and read/inspection/export endpoints targeting bundled `is_featured = true` examples are public so visitors can study immediately on first paint (`D-5`). Sign in with Google (`GET /api/v1/auth/google/start` & `/callback`) is the sole hosted sign-in provider. Every compute endpoint (`preflight`, `solves`, `resume`, `import`) and private solution mutation (`PATCH`/`DELETE`) requires a valid `fp_session` cookie (`401 unauthenticated` if signed out) AND either an active/trialing subscription or the super-admin `owner` role (`FELTPREP_OWNER_EMAILS`, configured as `stephenvsawyer@gmail.com` on `feltprep.com`, else `402 subscription_required`). Hosted super admins (`role == "owner"`) bypass the subscription gate and per-user storage quota (`storage.unlimited = true`), and hold exclusive access to `/api/v1/admin/*` (`403 forbidden` for non-owners). Private solutions and jobs enforce `row.user_id == session.user_id`, returning `404` for other users' IDs.
 
 ## Security baseline
 
 - **Origin check.** `POST`/`PUT`/`PATCH`/`DELETE` must carry an `Origin` equal to the request's own host or listed in `FELTPREP_ALLOWED_ORIGINS`. Requests without `Origin` (CLI tools) pass unless `Sec-Fetch-Site: cross-site`. `/api/v1/billing/webhook` (`P2.6`) is exempt; Stripe's HMAC signature authenticates it.
-- **Rate limits.** Three token buckets per client: `FELTPREP_RATE_LIMIT_PER_MIN` for every `/api/*` request, `FELTPREP_COMPUTE_RATE_LIMIT_PER_MIN` for preflight/solve/resume/import, and `FELTPREP_AUTH_RATE_LIMIT_PER_MIN` for email login start/verify and Google OAuth start (plus a per-email 15-minute DB throttle on `/api/v1/auth/email/start`). Clients are keyed by `SHA-256(random per-process salt ‖ IPv4 address or IPv6 /64)`; raw addresses are never logged or stored. Behind Caddy set `FELTPREP_TRUST_PROXY=1` to use the last `X-Forwarded-For` hop.
+- **Rate limits.** Three token buckets per client: `FELTPREP_RATE_LIMIT_PER_MIN` for every `/api/*` request, `FELTPREP_COMPUTE_RATE_LIMIT_PER_MIN` for preflight/solve/resume/import, and `FELTPREP_AUTH_RATE_LIMIT_PER_MIN` for Google OAuth start and callback. Clients are keyed by `SHA-256(random per-process salt ‖ IPv4 address or IPv6 /64)`; raw addresses are never logged or stored. Behind Caddy set `FELTPREP_TRUST_PROXY=1` to use the last `X-Forwarded-For` hop.
 - **Body caps.** `FELTPREP_MAX_BODY_BYTES` (default 1 MiB) on standard routes and `FELTPREP_MAX_IMPORT_BYTES` (default 64 MiB) on `POST /api/v1/solutions/import` (plus strict zstd uncompressed payload caps to defend against zip bombs).
 - **Headers** on every response: strict CSP (`default-src 'self'`, no inline script or style), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`.
 
@@ -241,29 +241,29 @@ Downloads the solution as a compact `.fpsol` archive (`format=fpsol`, default, `
 
 Requires `Entitled` and consumes a `Compute` rate-limit token. Accepts raw `.fpsol` binary (`application/octet-stream`) or `postflop` JSON v1/v2/v3 (`application/json`) up to `FELTPREP_MAX_IMPORT_BYTES` (default 64 MiB). Optional query parameters: `title`, `notes`, `tags` (comma-separated). Verifies SHA-256 (for `.fpsol`), zstd decompression cap, full `Solution::validate_structure()` + `SolutionView::new` tree guard, memory fit, and per-user storage quota (`507 storage_quota_exceeded`), writes a canonical `.fpsol` atomically, warms the LRU cache, and returns `201 Created` with `Location: /api/v1/solutions/{id}` and the `SolutionSummary`.
 
-## Authentication and accounts (`FELTPREP_MODE=hosted`)
+## Authentication, accounts, and super-admin routes (`FELTPREP_MODE=hosted`)
 
-Sessions use an opaque 32-byte random cookie (`fp_session`, `HttpOnly`, `SameSite=Lax`, `Secure` outside loopback) stored strictly as a SHA-256 digest in PostgreSQL (`sessions`). All auth endpoints respond with `cache-control: no-store`.
+Sign in with Google (OAuth 2.0 / OIDC) is the **sole** hosted sign-in provider (`D-14`). Sessions use an opaque 32-byte random cookie (`fp_session`, `HttpOnly`, `SameSite=Lax`, `Secure` outside loopback) stored strictly as a SHA-256 digest in PostgreSQL (`sessions`). All auth and admin endpoints respond with `cache-control: no-store`.
 
 ### `GET /api/v1/auth/me`
 
-Returns `{ "mode", "authenticated", "can_solve", "user", "subscription", "storage" }`. In `selfhost` mode `can_solve` is always `true`. In `hosted` mode `can_solve` is `true` only when `user.role == "owner"` or `subscription.status` is `"active"` or `"trialing"`.
+Returns `{ "mode", "authenticated", "is_owner", "can_solve", "user", "subscription", "storage" }`. In `selfhost` mode `can_solve` is always `true`. In `hosted` mode `can_solve` is `true` only when `user.role == "owner"` (`is_owner == true`, with `storage.unlimited == true`) or `subscription.status` is `"active"` or `"trialing"`.
 
 ### `POST /api/v1/auth/logout`
 
 Revokes the current `fp_session` row (`revoked_at = now()`) and clears the `fp_session` cookie.
 
-### `POST /api/v1/auth/email/start`
-
-Body: `{ "email": "you@example.com", "next"?: "/library" }`. Validates email syntax (`422` if malformed), enforces per-IP and per-email rate limits (at most 5 tokens per 15 minutes per address), stores SHA-256 hashes of a 6-digit OTP and a 32-byte magic-link token (10-minute expiry), and sends the email via SMTP (`FELTPREP_SMTP_HOST`) or the dev log transport. Always returns `202 Accepted` with the same generic body so account existence is never leaked.
-
-### `POST /api/v1/auth/email/verify`
-
-Body: `{ "email": "...", "code": "123456" }` **or** `{ "token": "<magic-link-token>" }`. Compares SHA-256 digests in constant time, enforces a 5-attempt lockout on OTPs and single-use atomic consumption, upserts the account by normalized lowercase email, sets `fp_session`, and returns the `AuthMeResponse`.
-
 ### `GET /api/v1/auth/google/start` & `GET /api/v1/auth/google/callback`
 
-OAuth 2.0 / OIDC Authorization Code flow with PKCE (`S256`) and HMAC-SHA256-signed `fp_oauth` cookie (`state`, `nonce`, `code_verifier`, safe relative `next` path, 10-minute expiry). On callback, verifies the signed cookie and `state`, exchanges the code with `code_verifier`, verifies the `id_token` signature (`RS256` / `ES256`) against cached Google JWKS (re-fetching once on key rotation), validates `iss`, `aud`, `exp`, `nonce`, and `email_verified == true`, links or creates the user by verified email in `oauth_identities`, sets `fp_session`, clears `fp_oauth`, and redirects `302` to `next`.
+OAuth 2.0 / OIDC Authorization Code flow with PKCE (`S256`) and HMAC-SHA256-signed `fp_oauth` cookie (`state`, `nonce`, `code_verifier`, safe relative `next` path, 10-minute expiry). On callback, verifies the signed cookie and `state`, exchanges the code with `code_verifier`, verifies the `id_token` signature (`RS256` / `ES256`) against cached Google JWKS (re-fetching once on key rotation), validates `iss`, `aud`, `exp`, `nonce`, and `email_verified == true`, links or creates the user by verified email in `oauth_identities`, promotes emails listed in `FELTPREP_OWNER_EMAILS` to `owner`, sets `fp_session`, clears `fp_oauth`, and redirects `302` to `next`.
+
+### `GET /api/v1/admin/overview`
+
+Super-admin only (`RequireOwner`: `401` if signed out, `403 forbidden` for non-owners). Returns privacy-safe operational totals (`total_users`, `owner_users`, `active_subscriptions`, `private_solutions`, `featured_solutions`, `total_solution_bytes`, `total_checkpoint_bytes`, `total_jobs`, `active_solves`, `queued_solves`) and the recent user directory with per-account spot counts and disk usage.
+
+### `PATCH /api/v1/admin/users/{id}/access`
+
+Super-admin only (`RequireOwner`). Body: `{ "subscription_status": "active" | "trialing" | "none" }`. Grants or revokes complimentary solving access for a user account and returns the updated `AdminUserRow`.
 
 ## Server configuration
 
@@ -272,16 +272,14 @@ OAuth 2.0 / OIDC Authorization Code flow with PKCE (`S256`) and HMAC-SHA256-sign
 | `DATABASE_URL` | required | PostgreSQL 18 connection string (never logged) |
 | `FELTPREP_MODE` | `selfhost` | `selfhost` or `hosted` (D-14) |
 | `FELTPREP_BIND` | `127.0.0.1:4326` | Listen address (`--bind` overrides) |
-| `FELTPREP_PUBLIC_URL` | `http://<bind>` | Public origin for OAuth redirect URI, magic links, and cookie `Secure` default |
+| `FELTPREP_PUBLIC_URL` | `http://<bind>` | Public origin for Google OAuth redirect URI and cookie `Secure` default |
 | `FELTPREP_COOKIE_SECURE` | auto (`true` outside loopback / `https`) | Force `Secure` attribute on `fp_session` and `fp_oauth` cookies |
 | `FELTPREP_SESSION_SECRET` | random 32B per process | HMAC signing key for OAuth state cookies (set fixed 32+ bytes in production) |
 | `FELTPREP_SESSION_TTL_DAYS` | `30` | Lifetime of `fp_session` cookies |
-| `FELTPREP_OWNER_EMAILS` | none | Comma-separated emails automatically granted the `owner` role (`D-14`) |
+| `FELTPREP_OWNER_EMAILS` | none | Comma-separated super-admin emails automatically granted the `owner` role (`stephenvsawyer@gmail.com` on `feltprep.com`, `D-14`) |
 | `FELTPREP_GOOGLE_CLIENT_ID` | unset | Google OIDC client ID (requires `FELTPREP_GOOGLE_CLIENT_SECRET`) |
 | `FELTPREP_GOOGLE_CLIENT_SECRET` | unset | Google OIDC client secret |
-| `FELTPREP_SMTP_HOST` | unset (dev log) | SMTP host for transactional login emails (`Q-7`) |
-| `FELTPREP_SMTP_PORT` | `587` | SMTP port (STARTTLS) |
-| `FELTPREP_SMTP_USER` / `PASS` / `FROM` | unset / `FeltPrep <noreply@feltprep.com>` | SMTP credentials and `From:` header |
+| `FELTPREP_GOOGLE_AUTH_URL` / `TOKEN_URL` / `JWKS_URL` / `ISSUERS` | Google production OIDC endpoints | Optional OIDC endpoint overrides for local/E2E mock OIDC testing |
 | `FELTPREP_DATA_DIR` | `./artifacts/data` | `solutions/` and `checkpoints/` live here |
 | `FELTPREP_EXAMPLES_DIR` | auto (`solutions/examples`) | Directory holding bundled featured `.fpsol` examples |
 | `FELTPREP_STATIC_DIR` | unset | Serve the web bundle at `/` (`--static-dir` overrides) |
@@ -316,7 +314,8 @@ Migrations live in `server/migrations/` and are embedded in the binary. Never ed
 
 - `0001_solve_jobs.sql`: `solve_jobs` (id, nullable `user_id`, kind, parent solution, status, street, board, storage mode, payoff unit, config JSON, estimated bytes, iterations, measured exploitability, result solution id, error, timestamps).
 - `0002_solutions.sql`: `solutions` (id, nullable `user_id`, unique `slug`, title, notes, `tags text[]`, street, board, pot, effective_stack, payoff_unit, iterations, exploitability chips & `%` pot, root EVs, node count, has_locks, storage mode, `file_bytes`, `checkpoint_bytes`, `checkpoint_accessed_at`, `parent_solution_id`, `is_featured`, timestamps).
-- `0003_accounts_auth.sql`: `users` (normalized lowercase unique `email`, `display_name`, `role`: `member|owner`), `oauth_identities`, `sessions` (SHA-256 `token_hash`), `email_login_tokens` (SHA-256 `otp_hash` & `magic_hash`, attempt counter, single-use expiry), `subscriptions` (`stripe_customer_id`, `stripe_subscription_id`, `status`: `none|trialing|active|past_due|canceled`, `current_period_end`), and `user_id` foreign keys on `solve_jobs` and `solutions`.
+- `0003_accounts_auth.sql`: `users` (normalized lowercase unique `email`, `display_name`, `role`: `member|owner`), `oauth_identities`, `sessions` (SHA-256 `token_hash`), `email_login_tokens`, `subscriptions` (`stripe_customer_id`, `stripe_subscription_id`, `status`: `none|trialing|active|past_due|canceled`, `current_period_end`), and `user_id` foreign keys on `solve_jobs` and `solutions`.
+- `0004_google_oauth_only.sql`: drops unused `email_login_tokens` and tightens `oauth_identities.provider` to `'google'` only (`D-14`).
 
 ## On-disk formats
 

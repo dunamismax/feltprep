@@ -347,7 +347,7 @@
 		}
 		if (appSession.isHosted && !appSession.canSolve) {
 			appSession.openSignIn(
-				'Sign in and hold an active subscription to solve custom spots on feltprep.com.'
+				'Sign in with Google and hold an active subscription to solve custom spots on feltprep.com.'
 			);
 			return;
 		}
@@ -933,11 +933,9 @@
 							type="button"
 							class="fp-btn fp-btn-primary fp-btn-sm"
 							onclick={() =>
-								appSession.openSignIn(
-									'Sign in with Google or email to solve custom spots on feltprep.com.'
-								)}
+								appSession.openSignIn('Sign in with Google to solve custom spots on feltprep.com.')}
 						>
-							{appSession.auth?.authenticated ? 'Check Account Status' : 'Sign In to Solve'}
+							{appSession.auth?.authenticated ? 'Check Account Status' : 'Sign In with Google'}
 						</button>
 					</div>
 				</div>

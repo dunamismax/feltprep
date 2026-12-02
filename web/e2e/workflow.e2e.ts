@@ -1,70 +1,41 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(__dirname, '../..');
-const MAILBOX_PATH =
-	process.env.FELTPREP_E2E_MAILBOX || join(REPO_ROOT, 'artifacts/e2e-mailbox.json');
+const OWNER_EMAIL = 'stephenvsawyer@gmail.com';
 
-interface MailboxEntry {
-	recipient: string;
-	otp: string;
-	magic_link: string;
-	at: string;
-}
-
-function readMailbox(): MailboxEntry[] {
-	try {
-		return JSON.parse(readFileSync(MAILBOX_PATH, 'utf8')) as MailboxEntry[];
-	} catch {
-		return [];
-	}
-}
-
-async function waitForEmailCode(recipient: string, priorCount: number): Promise<MailboxEntry> {
-	const deadline = Date.now() + 12_000;
-	const lower = recipient.toLowerCase();
-	while (Date.now() < deadline) {
-		const entries = readMailbox().filter((e) => e.recipient.toLowerCase() === lower);
-		if (entries.length > priorCount) {
-			return entries[entries.length - 1]!;
-		}
-		await new Promise((r) => setTimeout(r, 120));
-	}
-	throw new Error(`Timed out waiting for dev-log sign-in email to ${recipient}`);
-}
-
-async function signInWithEmail(page: Page, email: string): Promise<void> {
-	const priorCount = readMailbox().filter(
-		(e) => e.recipient.toLowerCase() === email.toLowerCase()
-	).length;
-
+async function signInWithGoogle(page: Page, email: string): Promise<void> {
 	await page.getByRole('button', { name: 'Sign In', exact: true }).click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
 
-	await dialog.getByLabel('Email Address').fill(email);
-	await dialog.getByRole('button', { name: 'Continue with Email' }).click();
-	await expect(dialog.getByLabel(/6-Digit Sign-In Code/i)).toBeVisible();
+	// Strictly Google OAuth only — zero email input fields in the sign-in dialog.
+	await expect(dialog.getByLabel(/Email Address/i)).toHaveCount(0);
+	const googleLink = dialog.getByRole('link', { name: /Continue with Google/i });
+	await expect(googleLink).toBeVisible();
 
-	const mail = await waitForEmailCode(email, priorCount);
-	await dialog.getByLabel(/6-Digit Sign-In Code/i).fill(mail.otp);
-	await dialog.getByRole('button', { name: 'Verify Code & Sign In' }).click();
+	await googleLink.click();
+	await expect(page.getByRole('heading', { name: /Choose a Google Account/i })).toBeVisible({
+		timeout: 10_000
+	});
 
-	await expect(dialog).toBeHidden();
-	await expect(page.getByTestId('account-pill')).toContainText(email);
+	if (email.toLowerCase() === OWNER_EMAIL) {
+		await page.getByTestId('mock-google-owner').click();
+	} else {
+		await page.getByLabel('Custom Google Account Email').fill(email);
+		await page.getByRole('button', { name: 'Continue as Google User' }).click();
+	}
+
+	await expect(page.getByTestId('account-pill')).toContainText(email, { timeout: 15_000 });
 }
 
-test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (P2.2–P2.4)', () => {
-	test('blocks unauthenticated solves (401) and non-subscriber solves (402) with honest hosted UI callouts', async ({
+test.describe('Hosted Google Auth, Super Admin, Custom Solves, Cancel, Save/Reopen & Export/Import (P2.2–P2.4)', () => {
+	test('blocks unauthenticated solves (401), non-subscriber solves (402), and non-owner admin access (403) with Google-only sign-in', async ({
 		page,
 		request
 	}, testInfo) => {
 		const freeEmail = `free-${testInfo.project.name}-${testInfo.repeatEachIndex}-${Date.now()}@feltprep.test`;
-		// Direct API verification: zero public visitor solves under FELTPREP_MODE=hosted (D-14)
+
+		// Direct API verification: zero public visitor solves and zero email auth endpoints under FELTPREP_MODE=hosted (D-14)
 		const anonSolve = await request.post('/api/v1/solves', {
 			data: {
 				config: {
@@ -78,18 +49,23 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 		});
 		expect(anonSolve.status()).toBe(401);
 
+		const emailAuthGone = await request.post('/api/v1/auth/email/start', {
+			data: { email: freeEmail }
+		});
+		expect(emailAuthGone.status()).toBe(404);
+
 		// Setup page shows honest callout when signed out instead of failing opaquely
 		await page.goto('/setup', { waitUntil: 'networkidle' });
 		await expect(
 			page.getByText(/Sign in & subscribe to solve custom spots on feltprep\.com/i)
 		).toBeVisible();
 
-		// Sign in as a non-subscribed member -> receives 402 on solve and Free tier badge
-		await signInWithEmail(page, freeEmail);
+		// Sign in via real Google OAuth + PKCE + JWKS callback as a non-subscribed member -> receives 402 on solve & 403 on admin
+		await signInWithGoogle(page, freeEmail);
 		await expect(page.getByTestId('account-pill')).toContainText('Free');
 
-		const freeStatus = await page.evaluate(async () => {
-			const res = await fetch('/api/v1/solves', {
+		const apiStatuses = await page.evaluate(async () => {
+			const solveRes = await fetch('/api/v1/solves', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
@@ -102,9 +78,11 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 					}
 				})
 			});
-			return res.status;
+			const adminRes = await fetch('/api/v1/admin/overview');
+			return { solve: solveRes.status, admin: adminRes.status };
 		});
-		expect(freeStatus).toBe(402);
+		expect(apiStatuses.solve).toBe(402);
+		expect(apiStatuses.admin).toBe(403);
 
 		// Audit open Account modal for WCAG 2.2 AA before signing out
 		await page.getByTestId('account-pill').click();
@@ -119,11 +97,10 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 		await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible();
 	});
 
-	test('runs full owner workflow: preflight refusal, custom river & turn SSE solves, mid-run flop cancel, library rename/reload/reopen, and JSON export/import round-trip', async ({
+	test('runs full super-admin workflow for stephenvsawyer@gmail.com: Google OAuth, admin overview, preflight refusal, river & turn SSE solves, flop cancel, rename/reload/reopen, and JSON export/import round-trip', async ({
 		page
 	}, testInfo) => {
 		test.setTimeout(120_000);
-		const ownerEmail = `owner-${testInfo.project.name}@feltprep.test`;
 		const tagSuffix = `${testInfo.project.name}-${Date.now()}`;
 		const consoleErrors: string[] = [];
 		const pageErrors: string[] = [];
@@ -133,8 +110,20 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 		page.on('pageerror', (err) => pageErrors.push(err.message));
 
 		await page.goto('/setup', { waitUntil: 'networkidle' });
-		await signInWithEmail(page, ownerEmail);
-		await expect(page.getByTestId('account-pill')).toContainText('Owner');
+		await signInWithGoogle(page, OWNER_EMAIL);
+		await expect(page.getByTestId('account-pill')).toContainText('Super Admin');
+
+		// Verify Super Admin account sheet & live Site Overview pass WCAG 2.2 AA
+		await page.getByTestId('account-pill').click();
+		const adminDialog = page.getByRole('dialog');
+		await expect(adminDialog.getByText(/Super Admin · Full Access/i)).toBeVisible();
+		await expect(adminDialog.getByText(/Unlimited/i)).toBeVisible();
+		await expect(adminDialog.getByTestId('admin-overview')).toBeVisible();
+		const adminAxe = await new AxeBuilder({ page })
+			.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+			.analyze();
+		expect(adminAxe.violations, JSON.stringify(adminAxe.violations, null, 2)).toEqual([]);
+		await adminDialog.getByRole('button', { name: 'Close' }).click();
 
 		// 1. Memory preflight refusal on oversized flop tree (512 MiB test budget)
 		await page.getByRole('button', { name: 'Clear Board' }).click();
@@ -219,7 +208,7 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 		await page.goto('/library', { waitUntil: 'networkidle' });
 		await page.getByLabel('Collection').selectOption('mine');
 		await page.getByLabel('Starting Street').selectOption('river');
-		const riverCard = page.locator('article.fp-solution-card').first();
+		const riverCard = page.locator(`article.fp-solution-card[data-solution-id="${riverSolId}"]`);
 		await expect(riverCard).toBeVisible();
 
 		const customTitle = `Custom River Study ${tagSuffix}`;
@@ -248,22 +237,22 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 
 		await page.goto('/library', { waitUntil: 'networkidle' });
 		const importedTitle = `Imported JSON ${tagSuffix}`;
-		await page.getByLabel('Optional Title').fill(importedTitle);
 		await page.locator('#import-file').setInputFiles({
-			name: 'roundtrip.json',
+			name: 'river-export.json',
 			mimeType: 'application/json',
 			buffer: Buffer.from(exportedJson, 'utf8')
 		});
+		await page.getByLabel('Optional Title').fill(importedTitle);
+		await page.getByLabel(/Optional Tags/i).fill('cli-import, roundtrip');
 		await page.getByRole('button', { name: 'Upload & Validate Solution' }).click();
-		await expect(page.getByText(new RegExp(`Imported "${importedTitle}"`))).toBeVisible({
-			timeout: 15_000
-		});
+		await expect(page.getByText(/passing structure validation/i)).toBeVisible({ timeout: 15_000 });
+		await expect(page.getByRole('heading', { name: importedTitle })).toBeVisible();
 
 		// Zero unexpected console/page errors across the entire positive workflow
 		expect(consoleErrors).toEqual([]);
 		expect(pageErrors).toEqual([]);
 
-		// Tampered JSON must be refused cleanly by the server's structure guard (expected HTTP 422)
+		// Tampered JSON triggers structure guard error clearly (expected HTTP 422)
 		const tampered = JSON.parse(exportedJson) as { nodes?: unknown[] };
 		tampered.nodes = [];
 		await page.locator('#import-file').setInputFiles({
@@ -274,11 +263,14 @@ test.describe('Hosted Auth, Custom Solves, Cancel, Save/Reopen & Export/Import (
 		await page.getByRole('button', { name: 'Upload & Validate Solution' }).click();
 		await expect(page.locator('.fp-alert-error')).toBeVisible({ timeout: 10_000 });
 
-		// WCAG 2.2 AA check on authenticated /library
-		const axe = await new AxeBuilder({ page })
-			.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-			.analyze();
-		expect(axe.violations, JSON.stringify(axe.violations, null, 2)).toEqual([]);
+		// Clean WCAG 2.2 AA audit on /library and /setup
+		for (const route of ['/library', '/setup']) {
+			await page.goto(route, { waitUntil: 'networkidle' });
+			const axe = await new AxeBuilder({ page })
+				.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+				.analyze();
+			expect(axe.violations, `${route}: ${JSON.stringify(axe.violations, null, 2)}`).toEqual([]);
+		}
 
 		expect(pageErrors).toEqual([]);
 	});

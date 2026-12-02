@@ -240,6 +240,7 @@ struct Live {
 pub struct Job {
     pub id: Uuid,
     pub owner: Option<Uuid>,
+    pub user_quota_bytes: u64,
     pub kind: JobKind,
     pub config: SolveConfig,
     pub storage: Storage,
@@ -369,6 +370,7 @@ pub fn admission_bytes(stats: &TreeStats, storage: Storage, resume: bool) -> u64
 /// Everything needed to enqueue a job.
 pub struct NewJob {
     pub owner: Option<Uuid>,
+    pub user_quota_bytes: u64,
     pub kind: JobKind,
     pub config: SolveConfig,
     pub storage: Storage,
@@ -495,6 +497,7 @@ impl JobManager {
         let job = Arc::new(Job {
             id: Uuid::new_v4(),
             owner: new.owner,
+            user_quota_bytes: new.user_quota_bytes,
             kind: new.kind,
             config: new.config,
             storage: new.storage,
@@ -639,7 +642,7 @@ impl JobManager {
                     &self.0.db,
                     &self.0.data_dir,
                     rec,
-                    self.0.limits.user_storage_bytes,
+                    job.user_quota_bytes,
                     self.0.limits.checkpoint_ttl_secs,
                     self.0.limits.max_checkpoint_disk_bytes,
                 )
@@ -657,7 +660,7 @@ impl JobManager {
                     &self.0.db,
                     &self.0.data_dir,
                     rec,
-                    self.0.limits.user_storage_bytes,
+                    job.user_quota_bytes,
                     self.0.limits.checkpoint_ttl_secs,
                     self.0.limits.max_checkpoint_disk_bytes,
                 )

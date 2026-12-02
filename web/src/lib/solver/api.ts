@@ -4,13 +4,12 @@
 
 import type {
 	ActionView,
+	AdminOverviewResponse,
+	AdminUserRow,
 	ApiErrorBody,
 	ApiErrorResponse,
 	AuthMeResponse,
 	ConfigResponse,
-	EmailStartRequest,
-	EmailStartResponse,
-	EmailVerifyRequest,
 	FeaturedSolutionsResponse,
 	HealthzResponse,
 	JobEvent,
@@ -27,7 +26,8 @@ import type {
 	SolutionListResponse,
 	SolutionSummary,
 	SolveRequest,
-	Street
+	Street,
+	UpdateUserAccessRequest
 } from './api-types.ts';
 
 export class ApiClientError extends Error {
@@ -121,14 +121,6 @@ export function logout(): Promise<{ ok: boolean }> {
 	return apiSend<{ ok: boolean }>('POST', '/api/v1/auth/logout');
 }
 
-export function startEmailLogin(req: EmailStartRequest): Promise<EmailStartResponse> {
-	return apiSend<EmailStartResponse>('POST', '/api/v1/auth/email/start', req);
-}
-
-export function verifyEmailLogin(req: EmailVerifyRequest): Promise<AuthMeResponse> {
-	return apiSend<AuthMeResponse>('POST', '/api/v1/auth/email/verify', req);
-}
-
 export function googleAuthStartUrl(nextPath = '/'): string {
 	const params = new URLSearchParams();
 	if (nextPath && nextPath.startsWith('/')) {
@@ -136,6 +128,21 @@ export function googleAuthStartUrl(nextPath = '/'): string {
 	}
 	const qs = params.toString();
 	return qs ? `/api/v1/auth/google/start?${qs}` : '/api/v1/auth/google/start';
+}
+
+export function getAdminOverview(signal?: AbortSignal): Promise<AdminOverviewResponse> {
+	return apiGet<AdminOverviewResponse>('/api/v1/admin/overview', signal);
+}
+
+export function updateAdminUserAccess(
+	userId: string,
+	req: UpdateUserAccessRequest
+): Promise<AdminUserRow> {
+	return apiSend<AdminUserRow>(
+		'PATCH',
+		`/api/v1/admin/users/${encodeURIComponent(userId)}/access`,
+		req
+	);
 }
 
 export function getFeaturedSolutions(signal?: AbortSignal): Promise<FeaturedSolutionsResponse> {

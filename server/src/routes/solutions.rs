@@ -396,7 +396,8 @@ pub async fn import(
     let (view, fpsol) = decoded;
     let file_bytes = fpsol.len() as u64;
     let cfg = state.config();
-    store::ensure_quota_room(state.db(), &cfg.data_dir, caller.user_id, file_bytes, cfg.user_storage_bytes).await?;
+    let quota_bytes = caller.effective_quota_bytes(cfg.user_storage_bytes);
+    store::ensure_quota_room(state.db(), &cfg.data_dir, caller.user_id, file_bytes, quota_bytes).await?;
 
     let id = Uuid::new_v4();
     let sol = view.solution();
@@ -439,14 +440,14 @@ pub async fn import(
         state.db(),
         &cfg.data_dir,
         record,
-        cfg.user_storage_bytes,
+        quota_bytes,
         cfg.checkpoint_ttl_secs,
         cfg.max_checkpoint_disk_bytes,
     )
     .await
     .map_err(|msg| {
         if msg.contains("storage quota") {
-            ApiError::storage_quota_exceeded(0, file_bytes, cfg.user_storage_bytes)
+            ApiError::storage_quota_exceeded(0, file_bytes, quota_bytes)
         } else {
             ApiError::internal("register imported solution", msg)
         }

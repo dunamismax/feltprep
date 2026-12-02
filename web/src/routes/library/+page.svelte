@@ -177,7 +177,7 @@
 		}
 		if (appSession.isHosted && !appSession.canSolve) {
 			appSession.openSignIn(
-				'Sign in and hold an active subscription to import private solutions on feltprep.com.'
+				'Sign in with Google and hold an active subscription to import private solutions on feltprep.com.'
 			);
 			return;
 		}
@@ -329,9 +329,10 @@
 				<button
 					type="button"
 					class="fp-btn fp-btn-primary fp-btn-sm"
-					onclick={() => appSession.openSignIn('Sign in to save or import private solutions.')}
+					onclick={() =>
+						appSession.openSignIn('Sign in with Google to save or import private solutions.')}
 				>
-					Sign In
+					Sign In with Google
 				</button>
 			</div>
 		{:else}
@@ -417,7 +418,7 @@
 				{#each items as sol (sol.id)}
 					{@const cards = sol.board.trim().split(/\s+/).filter(Boolean)}
 					{@const unit = formatUnitSuffix(sol.payoff_unit)}
-					<article class="fp-solution-card" aria-label={sol.title}>
+					<article class="fp-solution-card" data-solution-id={sol.id} aria-label={sol.title}>
 						<div class="flex flex-wrap items-start justify-between gap-2">
 							<div class="fp-card-row" role="group" aria-label={`Board ${sol.board}`}>
 								{#each cards as card (card)}

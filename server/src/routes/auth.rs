@@ -1,10 +1,10 @@
-//! Passwordless authentication routes (`P1.4`):
+//! Google OAuth 2.0 / OIDC authentication routes (`D-14`):
 //! - `GET /api/v1/auth/me`
 //! - `POST /api/v1/auth/logout`
-//! - `POST /api/v1/auth/email/start`
-//! - `POST /api/v1/auth/email/verify`
 //! - `GET /api/v1/auth/google/start`
 //! - `GET /api/v1/auth/google/callback`
+//!
+//! Sign in with Google is the sole sign-in provider for hosted `feltprep.com`.
 
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -18,18 +18,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
-use uuid::Uuid;
 
 use crate::auth::{
-    self, clear_oauth_cookie, clear_session_cookie, ct_eq, extract_cookie, hash_magic_token, hash_otp, is_entitled,
-    normalize_email, random_otp_6, random_token, set_oauth_cookie, set_session_cookie, sign_cookie_payload,
-    verify_cookie_payload, OptionalSession, SubscriptionView, UserView, EMAIL_TOKEN_TTL_SECS, MAX_EMAIL_TOKENS_PER_15M,
-    MAX_OTP_ATTEMPTS, OAUTH_COOKIE, SESSION_COOKIE,
+    self, clear_oauth_cookie, clear_session_cookie, ct_eq, extract_cookie, normalize_email, random_token,
+    set_oauth_cookie, set_session_cookie, sign_cookie_payload, verify_cookie_payload, OptionalSession,
+    SubscriptionView, UserView, OAUTH_COOKIE, SESSION_COOKIE,
 };
 use crate::config::Mode;
-use crate::email::LoginEmail;
 use crate::error::{ApiError, ApiResult};
-use crate::extract::ApiJson;
 use crate::state::AppState;
 use crate::store::{self, StorageUsage};
 
@@ -37,6 +33,7 @@ use crate::store::{self, StorageUsage};
 pub struct AuthMeResponse {
     pub mode: Mode,
     pub authenticated: bool,
+    pub is_owner: bool,
     pub can_solve: bool,
     pub user: Option<UserView>,
     pub subscription: Option<SubscriptionView>,
@@ -65,7 +62,7 @@ fn require_hosted_writable(state: &AppState) -> ApiResult<()> {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "auth_disabled",
-            "account sign-in is only enabled in hosted mode; selfhost mode has no login wall",
+            "Google sign-in is only enabled in hosted mode; selfhost mode has no login wall",
         ));
     }
     if state.config().candidate {
@@ -74,7 +71,8 @@ fn require_hosted_writable(state: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
-/// `GET /api/v1/auth/me`: current user, role, entitlement (`can_solve`), subscription, and storage usage.
+/// `GET /api/v1/auth/me`: current user, super-admin `is_owner` flag, entitlement (`can_solve`),
+/// subscription, and storage usage.
 pub async fn me(State(state): State<AppState>, OptionalSession(sess): OptionalSession) -> ApiResult<Response> {
     let cfg = state.config();
     let body = match cfg.mode {
@@ -83,6 +81,7 @@ pub async fn me(State(state): State<AppState>, OptionalSession(sess): OptionalSe
             AuthMeResponse {
                 mode: Mode::Selfhost,
                 authenticated: false,
+                is_owner: false,
                 can_solve: true,
                 user: None,
                 subscription: None,
@@ -91,10 +90,12 @@ pub async fn me(State(state): State<AppState>, OptionalSession(sess): OptionalSe
         }
         Mode::Hosted => match sess {
             Some(s) => {
-                let storage = store::user_storage_usage(state.db(), Some(s.user.id), cfg.user_storage_bytes).await?;
+                let quota = if s.is_owner { u64::MAX } else { cfg.user_storage_bytes };
+                let storage = store::user_storage_usage(state.db(), Some(s.user.id), quota).await?;
                 AuthMeResponse {
                     mode: Mode::Hosted,
                     authenticated: true,
+                    is_owner: s.is_owner,
                     can_solve: s.can_solve,
                     user: Some(s.user),
                     subscription: Some(s.subscription),
@@ -104,6 +105,7 @@ pub async fn me(State(state): State<AppState>, OptionalSession(sess): OptionalSe
             None => AuthMeResponse {
                 mode: Mode::Hosted,
                 authenticated: false,
+                is_owner: false,
                 can_solve: false,
                 user: None,
                 subscription: None,
@@ -123,229 +125,6 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
     }
     let mut resp = no_store_json(StatusCode::OK, &json!({ "ok": true }));
     resp.headers_mut().append(header::SET_COOKIE, clear_session_cookie(state.config().cookie_secure));
-    Ok(resp)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailStartRequest {
-    pub email: String,
-    #[serde(default)]
-    pub next: Option<String>,
-}
-
-/// `POST /api/v1/auth/email/start`: sends a 6-digit OTP + one-click magic link without
-/// enumerating whether an account exists.
-pub async fn email_start(
-    State(state): State<AppState>,
-    ApiJson(req): ApiJson<EmailStartRequest>,
-) -> ApiResult<Response> {
-    require_hosted_writable(&state)?;
-    let email = normalize_email(&req.email)?;
-    let next = safe_next_path(req.next.as_deref());
-
-    // Per-email throttle: at most MAX_EMAIL_TOKENS_PER_15M tokens in 15 minutes.
-    // Returns the same generic 202 response when throttled so accounts are never enumerated.
-    let recent: (i64,) = sqlx::query_as(
-        "SELECT count(*) FROM email_login_tokens \
-         WHERE email = $1 AND created_at > now() - interval '15 minutes'",
-    )
-    .bind(&email)
-    .fetch_one(state.db())
-    .await
-    .map_err(ApiError::db)?;
-
-    if recent.0 < MAX_EMAIL_TOKENS_PER_15M {
-        let otp = random_otp_6();
-        let magic_token = random_token(32);
-        let otp_hash = hash_otp(&email, &otp);
-        let magic_hash = hash_magic_token(&magic_token);
-        let expires_at = Utc::now() + chrono::TimeDelta::seconds(EMAIL_TOKEN_TTL_SECS);
-
-        sqlx::query(
-            "INSERT INTO email_login_tokens (id, email, otp_hash, magic_hash, expires_at) \
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(&email)
-        .bind(otp_hash.as_slice())
-        .bind(magic_hash.as_slice())
-        .bind(expires_at)
-        .execute(state.db())
-        .await
-        .map_err(ApiError::db)?;
-
-        let mut magic_url = Url::parse(&format!("{}/auth/verify", state.config().public_url))
-            .map_err(|e| ApiError::internal("build magic link url", e))?;
-        {
-            let mut pairs = magic_url.query_pairs_mut();
-            pairs.append_pair("token", &magic_token);
-            if next != "/" {
-                pairs.append_pair("next", &next);
-            }
-        }
-        state
-            .email()
-            .send_login(LoginEmail {
-                to: email,
-                otp_code: otp,
-                magic_link: magic_url.to_string(),
-                expires_minutes: (EMAIL_TOKEN_TTL_SECS / 60) as u64,
-            })
-            .await
-            .map_err(|e| ApiError::internal("send sign-in email", e))?;
-    }
-
-    Ok(no_store_json(
-        StatusCode::ACCEPTED,
-        &json!({
-            "sent": true,
-            "expires_in_secs": EMAIL_TOKEN_TTL_SECS,
-            "message": "if that email can receive mail, a 6-digit code and sign-in link have been sent",
-        }),
-    ))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmailVerifyRequest {
-    #[serde(default)]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub code: Option<String>,
-    #[serde(default)]
-    pub token: Option<String>,
-}
-
-fn invalid_code() -> ApiError {
-    ApiError::new(StatusCode::UNAUTHORIZED, "invalid_code", "invalid or expired sign-in code")
-}
-
-/// `POST /api/v1/auth/email/verify`: verifies either a 6-digit OTP (`email` + `code`) or a
-/// single-use magic-link `token` using constant-time hash checks, and issues `fp_session`.
-pub async fn email_verify(
-    State(state): State<AppState>,
-    ApiJson(req): ApiJson<EmailVerifyRequest>,
-) -> ApiResult<Response> {
-    require_hosted_writable(&state)?;
-
-    let verified_email = match (req.email, req.code, req.token) {
-        (Some(raw_email), Some(raw_code), None) => {
-            let email = normalize_email(&raw_email)?;
-            let code = raw_code.trim();
-            if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(invalid_code());
-            }
-            let want = hash_otp(&email, code);
-
-            let candidates: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
-                "SELECT id, otp_hash FROM email_login_tokens \
-                 WHERE email = $1 AND consumed_at IS NULL AND expires_at > now() AND attempts < $2 \
-                 ORDER BY created_at DESC LIMIT 5",
-            )
-            .bind(&email)
-            .bind(MAX_OTP_ATTEMPTS)
-            .fetch_all(state.db())
-            .await
-            .map_err(ApiError::db)?;
-
-            // Compare every candidate in constant time without early exit.
-            let mut matched: Option<Uuid> = None;
-            for (id, digest) in &candidates {
-                if ct_eq(digest, &want) && matched.is_none() {
-                    matched = Some(*id);
-                }
-            }
-
-            let Some(token_id) = matched else {
-                if let Some((latest_id, _)) = candidates.first() {
-                    let _ = sqlx::query(
-                        "UPDATE email_login_tokens \
-                         SET attempts = attempts + 1, \
-                             consumed_at = CASE WHEN attempts + 1 >= $2 THEN now() ELSE consumed_at END \
-                         WHERE id = $1 AND consumed_at IS NULL",
-                    )
-                    .bind(*latest_id)
-                    .bind(MAX_OTP_ATTEMPTS)
-                    .execute(state.db())
-                    .await;
-                }
-                return Err(invalid_code());
-            };
-
-            let res =
-                sqlx::query("UPDATE email_login_tokens SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL")
-                    .bind(token_id)
-                    .execute(state.db())
-                    .await
-                    .map_err(ApiError::db)?;
-            if res.rows_affected() != 1 {
-                return Err(invalid_code());
-            }
-            // Invalidate any older pending login codes for this address once signed in.
-            let _ = sqlx::query(
-                "UPDATE email_login_tokens SET consumed_at = now() WHERE email = $1 AND consumed_at IS NULL",
-            )
-            .bind(&email)
-            .execute(state.db())
-            .await;
-
-            email
-        }
-        (None, None, Some(raw_token)) => {
-            let tok = raw_token.trim();
-            if tok.is_empty() || tok.len() > 256 {
-                return Err(invalid_code());
-            }
-            let want = hash_magic_token(tok);
-            let row: Option<(Uuid, String, Vec<u8>)> = sqlx::query_as(
-                "SELECT id, email, magic_hash FROM email_login_tokens \
-                 WHERE magic_hash = $1 AND consumed_at IS NULL AND expires_at > now()",
-            )
-            .bind(want.as_slice())
-            .fetch_optional(state.db())
-            .await
-            .map_err(ApiError::db)?;
-            let Some((token_id, email, stored_hash)) = row else {
-                return Err(invalid_code());
-            };
-            if !ct_eq(&stored_hash, &want) {
-                return Err(invalid_code());
-            }
-            let res =
-                sqlx::query("UPDATE email_login_tokens SET consumed_at = now() WHERE id = $1 AND consumed_at IS NULL")
-                    .bind(token_id)
-                    .execute(state.db())
-                    .await
-                    .map_err(ApiError::db)?;
-            if res.rows_affected() != 1 {
-                return Err(invalid_code());
-            }
-            email
-        }
-        _ => {
-            return Err(ApiError::invalid_config("provide either (`email` and `code`) or `token`"));
-        }
-    };
-
-    let cfg = state.config();
-    let user = auth::upsert_user_by_email(state.db(), cfg, &verified_email, None).await?;
-    let sub = auth::get_subscription(state.db(), user.id).await?;
-    let storage = store::user_storage_usage(state.db(), Some(user.id), cfg.user_storage_bytes).await?;
-    let raw_session = auth::create_session(state.db(), user.id, cfg.session_ttl_secs).await?;
-
-    let can_solve = is_entitled(&user.role, &sub.status);
-    let body = AuthMeResponse {
-        mode: Mode::Hosted,
-        authenticated: true,
-        can_solve,
-        user: Some(user),
-        subscription: Some(sub),
-        storage: Some(storage),
-    };
-    let mut resp = no_store_json(StatusCode::OK, &body);
-    resp.headers_mut()
-        .append(header::SET_COOKIE, set_session_cookie(&raw_session, cfg.session_ttl_secs, cfg.cookie_secure));
     Ok(resp)
 }
 

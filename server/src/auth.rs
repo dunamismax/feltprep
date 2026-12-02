@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
-use rand::{Rng, RngExt};
+use rand::Rng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -33,24 +33,12 @@ type HmacSha256 = Hmac<Sha256>;
 pub const SESSION_COOKIE: &str = "fp_session";
 /// Signed short-lived Google OAuth state/nonce/PKCE cookie name.
 pub const OAUTH_COOKIE: &str = "fp_oauth";
-/// Email OTP + magic-link token lifetime (10 minutes).
-pub const EMAIL_TOKEN_TTL_SECS: i64 = 600;
-/// Failed OTP attempts before a login token is invalidated.
-pub const MAX_OTP_ATTEMPTS: i32 = 5;
-/// Maximum email login tokens issued to one email address in 15 minutes.
-pub const MAX_EMAIL_TOKENS_PER_15M: i64 = 5;
 
 /// Generates `n_bytes` of OS-CSPRNG randomness encoded as URL-safe base64 (no padding).
 pub fn random_token(n_bytes: usize) -> String {
     let mut buf = vec![0u8; n_bytes];
     rand::rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
-}
-
-/// Generates a cryptographically random 6-digit decimal OTP (`000000`..=`999999`).
-pub fn random_otp_6() -> String {
-    let n: u32 = rand::rng().random_range(0..1_000_000);
-    format!("{n:06}")
 }
 
 fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
@@ -63,14 +51,6 @@ fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
 
 pub fn hash_session_token(raw_token: &str) -> [u8; 32] {
     sha256_parts(&[b"feltprep:session:v1:", raw_token.as_bytes()])
-}
-
-pub fn hash_otp(normalized_email: &str, code: &str) -> [u8; 32] {
-    sha256_parts(&[b"feltprep:otp:v1:", normalized_email.as_bytes(), b":", code.as_bytes()])
-}
-
-pub fn hash_magic_token(raw_token: &str) -> [u8; 32] {
-    sha256_parts(&[b"feltprep:magic:v1:", raw_token.as_bytes()])
 }
 
 /// Constant-time byte-slice equality (returns `false` immediately only when lengths differ).
@@ -187,6 +167,7 @@ pub struct AuthSession {
     pub session_id: Uuid,
     pub user: UserView,
     pub subscription: SubscriptionView,
+    pub is_owner: bool,
     pub can_solve: bool,
 }
 
@@ -229,6 +210,7 @@ pub async fn resolve_session(db: &PgPool, cfg: &Config, headers: &HeaderMap) -> 
         return Ok(None);
     };
     let effective_role = if cfg.is_owner_email(&r.email) { "owner".to_string() } else { r.role };
+    let is_owner = effective_role == "owner";
     let can_solve = is_entitled(&effective_role, &r.sub_status);
     Ok(Some(AuthSession {
         session_id: r.session_id,
@@ -240,6 +222,7 @@ pub async fn resolve_session(db: &PgPool, cfg: &Config, headers: &HeaderMap) -> 
             created_at: r.created_at,
         },
         subscription: SubscriptionView { status: r.sub_status, current_period_end: r.current_period_end },
+        is_owner,
         can_solve,
     }))
 }
@@ -253,56 +236,7 @@ struct UserRow {
     created_at: DateTime<Utc>,
 }
 
-/// Loads or creates a user by normalized lowercase email, promoting owner emails from
-/// `FELTPREP_OWNER_EMAILS` and ensuring a `subscriptions` row exists.
-pub async fn upsert_user_by_email(
-    db: &PgPool,
-    cfg: &Config,
-    email: &str,
-    display_name: Option<&str>,
-) -> ApiResult<UserView> {
-    let want_owner = cfg.is_owner_email(email);
-    let initial_role = if want_owner { "owner" } else { "member" };
-    let name = display_name.map(str::trim).unwrap_or("");
-    let new_id = Uuid::new_v4();
-
-    let mut tx = db.begin().await.map_err(ApiError::db)?;
-    let row = sqlx::query_as::<_, UserRow>(
-        "INSERT INTO users (id, email, display_name, role) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (email) DO UPDATE SET \
-             display_name = CASE WHEN users.display_name = '' AND EXCLUDED.display_name <> '' \
-                                 THEN EXCLUDED.display_name ELSE users.display_name END, \
-             role = CASE WHEN $5 THEN 'owner' ELSE users.role END, \
-             updated_at = now() \
-         RETURNING id, email, display_name, role, created_at",
-    )
-    .bind(new_id)
-    .bind(email)
-    .bind(name)
-    .bind(initial_role)
-    .bind(want_owner)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(ApiError::db)?;
-
-    sqlx::query("INSERT INTO subscriptions (user_id, status) VALUES ($1, 'none') ON CONFLICT (user_id) DO NOTHING")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::db)?;
-
-    tx.commit().await.map_err(ApiError::db)?;
-    Ok(UserView {
-        id: row.id,
-        email: row.email,
-        display_name: row.display_name,
-        role: row.role,
-        created_at: row.created_at,
-    })
-}
-
-/// Resolves an OAuth sign-in by `(provider, subject)` or links it to an existing user
+/// Resolves a Google OAuth sign-in by `(provider, subject)` or links it to an existing user
 /// with the same verified lowercase email (creating the user if new).
 pub async fn link_or_create_oauth_user(
     db: &PgPool,
@@ -439,11 +373,24 @@ pub async fn get_subscription(db: &PgPool, user_id: Uuid) -> ApiResult<Subscript
 ///
 /// - `selfhost`: always allowed with `user_id = None`.
 /// - `hosted`: `401 unauthenticated` when signed out; `402 subscription_required` when
-///   signed in without an active/trialing subscription or `owner` role.
+///   signed in without an active/trialing subscription or `owner` super-admin role.
 #[derive(Clone, Copy, Debug)]
 pub struct Entitled {
     /// Owning user, or `None` for the self-hosted operator.
     pub user_id: Option<Uuid>,
+    /// True for a hosted super-admin (`owner` role) — bypasses per-user storage quota caps.
+    pub is_owner: bool,
+}
+
+impl Entitled {
+    /// Per-user storage quota for this caller (`u64::MAX` for hosted super admins).
+    pub fn effective_quota_bytes(self, default_quota: u64) -> u64 {
+        if self.is_owner {
+            u64::MAX
+        } else {
+            default_quota
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Entitled {
@@ -451,7 +398,7 @@ impl FromRequestParts<AppState> for Entitled {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         match state.config().mode {
-            Mode::Selfhost => Ok(Entitled { user_id: None }),
+            Mode::Selfhost => Ok(Entitled { user_id: None, is_owner: false }),
             Mode::Hosted => {
                 let Some(sess) = resolve_session(state.db(), state.config(), &parts.headers).await? else {
                     return Err(ApiError::unauthenticated());
@@ -459,7 +406,35 @@ impl FromRequestParts<AppState> for Entitled {
                 if !sess.can_solve {
                     return Err(ApiError::subscription_required());
                 }
-                Ok(Entitled { user_id: Some(sess.user.id) })
+                Ok(Entitled { user_id: Some(sess.user.id), is_owner: sess.is_owner })
+            }
+        }
+    }
+}
+
+/// Super-admin (`owner` role) extractor for `/api/v1/admin/*` routes.
+///
+/// - `selfhost`: always allowed for the local operator.
+/// - `hosted`: `401 unauthenticated` when signed out, `403 forbidden` for non-owner accounts.
+#[derive(Clone, Copy, Debug)]
+pub struct RequireOwner {
+    pub user_id: Option<Uuid>,
+}
+
+impl FromRequestParts<AppState> for RequireOwner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        match state.config().mode {
+            Mode::Selfhost => Ok(RequireOwner { user_id: None }),
+            Mode::Hosted => {
+                let Some(sess) = resolve_session(state.db(), state.config(), &parts.headers).await? else {
+                    return Err(ApiError::unauthenticated());
+                };
+                if !sess.is_owner {
+                    return Err(ApiError::forbidden("super-admin owner access required"));
+                }
+                Ok(RequireOwner { user_id: Some(sess.user.id) })
             }
         }
     }

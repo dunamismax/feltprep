@@ -201,6 +201,7 @@ pub struct StorageUsage {
     pub checkpoint_bytes: u64,
     pub total_bytes: u64,
     pub quota_bytes: u64,
+    pub unlimited: bool,
 }
 
 /// Default human-friendly title for a newly solved or imported spot.
@@ -449,6 +450,8 @@ pub async fn delete_solution(
 }
 
 /// Returns current `.fpsol` and `.fpckpt` disk usage for `owner` (excluding featured rows).
+/// When `quota_bytes == u64::MAX` (hosted super-admin `owner`), reports `unlimited = true`
+/// and `quota_bytes = 0`.
 pub async fn user_storage_usage(db: &PgPool, owner: Option<Uuid>, quota_bytes: u64) -> ApiResult<StorageUsage> {
     let (sol_b, ckpt_b): (i64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM(file_bytes), 0)::bigint, COALESCE(SUM(checkpoint_bytes), 0)::bigint \
@@ -460,17 +463,20 @@ pub async fn user_storage_usage(db: &PgPool, owner: Option<Uuid>, quota_bytes: u
     .map_err(ApiError::db)?;
     let solution_bytes = sol_b.max(0) as u64;
     let checkpoint_bytes = ckpt_b.max(0) as u64;
+    let unlimited = quota_bytes == u64::MAX;
     Ok(StorageUsage {
         solution_bytes,
         checkpoint_bytes,
         total_bytes: solution_bytes.saturating_add(checkpoint_bytes),
-        quota_bytes,
+        quota_bytes: if unlimited { 0 } else { quota_bytes },
+        unlimited,
     })
 }
 
 /// Fast quota pre-check before admitting a solve or import: prunes the user's oldest
 /// checkpoints if needed, and rejects with `507 storage_quota_exceeded` if immutable
 /// `.fpsol` storage plus `needed_bytes` still exceeds `quota_bytes`.
+/// Hosted super admins pass `quota_bytes == u64::MAX` and bypass per-user quota caps.
 pub async fn ensure_quota_room(
     db: &PgPool,
     data_dir: &Path,
@@ -479,7 +485,7 @@ pub async fn ensure_quota_room(
     quota_bytes: u64,
 ) -> ApiResult<StorageUsage> {
     let usage = user_storage_usage(db, owner, quota_bytes).await?;
-    if usage.total_bytes.saturating_add(needed_bytes) <= quota_bytes {
+    if usage.unlimited || usage.total_bytes.saturating_add(needed_bytes) <= quota_bytes {
         return Ok(usage);
     }
     // Checkpoints are warm-start caches; prune oldest ones for this user to make room.
