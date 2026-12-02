@@ -51,8 +51,18 @@ test.describe('Pricing, Stripe Checkout, Customer Portal, and Webhook Entitlemen
 		const preSubRes = await page.request.post('/api/v1/preflight', { data: preflightPayload });
 		expect(preSubRes.status()).toBe(402);
 
+		// Hosted Pro shows the owner-approved Q-6 prices and follows the interval toggle.
+		await expect(page.getByTestId('hosted-pro-price')).toHaveText(/\$19\s*\/ month/);
+		await expect(page.getByTestId('hosted-pro-price-note')).toContainText(
+			'$180 per year — save 21%'
+		);
+
 		// 3. Select Annual plan and complete mock Stripe Checkout (fires signed webhooks)
 		await page.getByRole('button', { name: 'Annual', exact: true }).click();
+		await expect(page.getByTestId('hosted-pro-price')).toHaveText(/\$180\s*\/ year/);
+		await expect(page.getByTestId('hosted-pro-price-note')).toContainText(
+			'$15 per month effective · save 21% vs monthly'
+		);
 		await page.getByTestId('pricing-upgrade-btn').click();
 		await expect(page.getByRole('heading', { name: /Stripe Checkout \(E2E Mock\)/i })).toBeVisible({
 			timeout: 10_000

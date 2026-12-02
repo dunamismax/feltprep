@@ -470,6 +470,29 @@ fn parse_unix_ts(obj: &Value) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(raw, 0)
 }
 
+/// Whether a live subscription is scheduled to end, and when access ends.
+///
+/// Stripe signals a scheduled cancellation two ways: the legacy `cancel_at_period_end: true`,
+/// or a `cancel_at` timestamp. Flexible billing mode (and every Customer Portal cancellation
+/// on current API versions) sets `cancel_at` to the period end while leaving
+/// `cancel_at_period_end` false, so both must be read. When `cancel_at` falls before the
+/// period end (a Dashboard cancellation on a custom date), that earlier date is when access
+/// ends. Display only: entitlement follows `status`, and the real end arrives as
+/// `customer.subscription.deleted`.
+pub fn scheduled_cancellation(obj: &Value, status: &str) -> (bool, Option<DateTime<Utc>>) {
+    let period_end = parse_unix_ts(obj);
+    if status == "canceled" {
+        return (false, period_end);
+    }
+    let cancel_at = obj.get("cancel_at").and_then(Value::as_i64).and_then(|ts| DateTime::from_timestamp(ts, 0));
+    let flagged = obj.get("cancel_at_period_end").and_then(Value::as_bool).unwrap_or(false);
+    let ends = match (period_end, cancel_at) {
+        (Some(p), Some(c)) => Some(p.min(c)),
+        (p, c) => p.or(c),
+    };
+    (flagged || cancel_at.is_some(), ends)
+}
+
 async fn resolve_user_id(
     tx: &mut Transaction<'_, Postgres>,
     explicit_uid: Option<Uuid>,
@@ -560,13 +583,8 @@ async fn handle_subscription_upsert(
     let explicit_uid = parse_uuid_opt(nested_str(obj, &["metadata", "user_id"]));
     let price_id =
         obj.pointer("/items/data/0/price/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let period_end = parse_unix_ts(obj);
     let status = forced_status.unwrap_or_else(|| map_stripe_status(str_field(obj, "status").unwrap_or("none")));
-    let cancel_at_period_end = if status == "canceled" {
-        false
-    } else {
-        obj.get("cancel_at_period_end").and_then(Value::as_bool).unwrap_or(false)
-    };
+    let (cancel_at_period_end, period_end) = scheduled_cancellation(obj, status);
 
     let Some(user_id) = resolve_user_id(tx, explicit_uid, sub_id, customer_id).await? else {
         tracing::warn!("stripe subscription event could not match a FeltPrep user");
@@ -654,6 +672,31 @@ mod tests {
         assert!(verify_stripe_signature(&old, secret, body, now, 300).is_err());
         let future = sign_stripe_payload(secret, now + 301, body);
         assert!(verify_stripe_signature(&future, secret, body, now, 300).is_err());
+    }
+
+    #[test]
+    fn scheduled_cancellation_reads_cancel_at_and_legacy_flag() {
+        let end = 1_827_778_091_i64;
+        let ts = |t: i64| DateTime::from_timestamp(t, 0);
+
+        // Flexible billing mode / Customer Portal: cancel_at set, legacy flag false.
+        let flexible = json!({ "current_period_end": end, "cancel_at": end, "cancel_at_period_end": false });
+        assert_eq!(scheduled_cancellation(&flexible, "active"), (true, ts(end)));
+
+        // Legacy shape: flag true, no cancel_at.
+        let legacy = json!({ "current_period_end": end, "cancel_at": null, "cancel_at_period_end": true });
+        assert_eq!(scheduled_cancellation(&legacy, "active"), (true, ts(end)));
+
+        // Dashboard cancellation on an earlier custom date: access ends at cancel_at.
+        let early = json!({ "items": { "data": [{ "current_period_end": end }] }, "cancel_at": end - 86_400 });
+        assert_eq!(scheduled_cancellation(&early, "active"), (true, ts(end - 86_400)));
+
+        // "Don't cancel" clears cancel_at; nothing pending.
+        let renewed = json!({ "current_period_end": end, "cancel_at": null, "cancel_at_period_end": false });
+        assert_eq!(scheduled_cancellation(&renewed, "active"), (false, ts(end)));
+
+        // Already canceled: never reported as pending.
+        assert_eq!(scheduled_cancellation(&flexible, "canceled"), (false, ts(end)));
     }
 
     #[test]

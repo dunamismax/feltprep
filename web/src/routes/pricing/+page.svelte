@@ -13,6 +13,13 @@
 	const workbenchHref = resolve('/');
 	const setupHref = resolve('/setup');
 
+	// Owner-approved hosted pricing (Q-6). Must match the Stripe prices that
+	// STRIPE_PRICE_ID_MONTHLY / STRIPE_PRICE_ID_ANNUAL point at on feltprep.com.
+	const MONTHLY_USD = 19;
+	const ANNUAL_USD = 180;
+	const ANNUAL_PER_MONTH_USD = ANNUAL_USD / 12;
+	const ANNUAL_SAVINGS_PCT = Math.round((1 - ANNUAL_USD / (MONTHLY_USD * 12)) * 100);
+
 	let selectedInterval = $state<BillingInterval>('monthly');
 	let busyAction = $state<'checkout' | 'portal' | null>(null);
 	let errorMsg = $state<string | null>(null);
@@ -37,6 +44,20 @@
 		if (st === 'canceled') return { label: 'Canceled', cls: 'fp-tier-badge-warn' };
 		return { label: 'Free', cls: 'fp-tier-badge-warn' };
 	});
+
+	const displayPrice = $derived(
+		selectedInterval === 'annual'
+			? {
+					amount: `$${ANNUAL_USD}`,
+					period: '/ year',
+					note: `$${ANNUAL_PER_MONTH_USD} per month effective · save ${ANNUAL_SAVINGS_PCT}% vs monthly`
+				}
+			: {
+					amount: `$${MONTHLY_USD}`,
+					period: '/ month',
+					note: `or $${ANNUAL_USD} per year — save ${ANNUAL_SAVINGS_PCT}%`
+				}
+	);
 
 	const periodEndText = $derived.by(() => {
 		const raw = subscription?.current_period_end;
@@ -207,9 +228,10 @@
 				</div>
 
 				<div class="fp-section-stack gap-2">
-					<div class="fp-pricing-price">
-						{billingEnabled ? 'Monthly or Annual' : 'Managed Subscription'}
+					<div class="fp-pricing-price num" data-testid="hosted-pro-price">
+						{displayPrice.amount}<span class="fp-pricing-period">{displayPrice.period}</span>
 					</div>
+					<p class="fp-help m-0 num" data-testid="hosted-pro-price-note">{displayPrice.note}</p>
 					<p class="fp-help m-0">
 						One-click Sign in with Google, multi-threaded server solving with live measured
 						exploitability streaming, and private encrypted-at-rest saved libraries.

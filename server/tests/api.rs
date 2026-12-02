@@ -1851,6 +1851,31 @@ async fn stripe_checkout_portal_and_webhooks_grant_and_revoke_access_idempotentl
     assert_eq!(me_upd.body["subscription"]["cancel_at_period_end"], true);
     assert!(me_upd.body["subscription"]["current_period_end"].as_str().is_some());
 
+    // 8b. Customer Portal cancellation on current API versions (flexible billing mode) sets
+    // `cancel_at` and leaves `cancel_at_period_end` false; it must still read as pending.
+    let portal_cancel = serde_json::to_vec(&json!({
+        "id": "evt_sub_upd_2",
+        "type": "customer.subscription.updated",
+        "data": {
+            "object": {
+                "id": "sub_test_1",
+                "customer": "cus_test_1",
+                "status": "active",
+                "cancel_at": period_end,
+                "cancel_at_period_end": false,
+                "items": { "data": [{ "current_period_end": period_end, "price": { "id": "price_annual_test" } }] }
+            }
+        }
+    }))
+    .unwrap();
+    let wh_pc =
+        send_webhook(portal_cancel.clone(), Some(sign_stripe_payload(webhook_secret, now, &portal_cancel))).await;
+    assert_eq!(wh_pc.status, StatusCode::OK);
+    let me_pc = app.get_cookie("/api/v1/auth/me", &member_cookie).await;
+    assert_eq!(me_pc.body["subscription"]["status"], "active");
+    assert_eq!(me_pc.body["subscription"]["cancel_at_period_end"], true);
+    assert_eq!(me_pc.body["can_solve"], true);
+
     // 9. invoice.payment_failed immediately marks past_due and revokes solve access (402).
     let inv_fail = serde_json::to_vec(&json!({
         "id": "evt_inv_fail_1",

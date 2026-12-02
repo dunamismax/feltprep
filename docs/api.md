@@ -279,7 +279,7 @@ Authenticated hosted user with an existing `stripe_customer_id` (`401` if signed
 
 ### `POST /api/v1/billing/webhook`
 
-Exempt from the `Origin` check; authenticated strictly by the `Stripe-Signature` HMAC-SHA256 header computed over `{timestamp}.{raw_body}` with constant-time comparison and configurable replay-window tolerance (`STRIPE_WEBHOOK_TOLERANCE_SECS`, default 300s) before JSON parsing. Deduplicates event IDs atomically in `stripe_webhook_events` and updates `subscriptions` in the same transaction for `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, and `invoice.payment_failed`.
+Exempt from the `Origin` check; authenticated strictly by the `Stripe-Signature` HMAC-SHA256 header computed over `{timestamp}.{raw_body}` with constant-time comparison and configurable replay-window tolerance (`STRIPE_WEBHOOK_TOLERANCE_SECS`, default 300s) before JSON parsing. Deduplicates event IDs atomically in `stripe_webhook_events` and updates `subscriptions` in the same transaction for `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, and `invoice.payment_failed`. A subscription counts as cancelling (`subscription.cancel_at_period_end: true` in `/api/v1/auth/me`) when Stripe sends either `cancel_at_period_end: true` or a `cancel_at` timestamp; flexible billing mode and Customer Portal cancellations use `cancel_at` and leave the boolean `false`. When `cancel_at` precedes the period end, `current_period_end` reports `cancel_at`. Entitlement follows `status` only.
 
 ## Server configuration
 

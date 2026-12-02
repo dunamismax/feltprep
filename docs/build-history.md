@@ -16,6 +16,15 @@ hashes refer to `main`.
 
 ### Handoff moved from BUILD.md on 2026-12-02
 
+**2026-12-02 · Switched hosted auth to Google OAuth ONLY, added full Super Admin (`stephenvsawyer@gmail.com`), and archived green `P2.1`–`P2.4`.**
+- **Archived green `P2.1`–`P2.4`:** CI passed 100% on `f4a1e99` ([run 46890966401](https://github.com/dunamismax/feltprep/actions/runs/46890966401), including all 5 Playwright browsers); `P2.1`–`P2.4` and older handoff moved verbatim to `docs/build-history.md`.
+- **Google OAuth ONLY (`D-14`, `Q-7` & `Q-8` settled):** Permanently removed email OTP/magic-link routes, `server/src/email.rs`, `lettre` crate, `FELTPREP_SMTP_*`, and `/auth/verify`, adding forward migration `0004_google_oauth_only.sql` (`DROP TABLE email_login_tokens`, tighten `oauth_identities.provider = 'google'`). Updated `SignInSheet` to a focused **Continue with Google** flow only.
+- **Full Super Admin (`stephenvsawyer@gmail.com`):** Recorded `FELTPREP_OWNER_EMAILS=stephenvsawyer@gmail.com` across `BUILD.md`, `AGENTS.md`, `docs/api.md`, and E2E; granted hosted `owner` unlimited personal storage (`storage.unlimited = true`), added `RequireOwner` extractor + `GET /api/v1/admin/overview` + `PATCH /api/v1/admin/users/{id}/access` (grant/revoke complimentary solve access), and wired live Super Admin overview & user controls into `SignInSheet`.
+- **Real Mock Google OIDC E2E:** Replaced the dev-log mailbox in `web/scripts/e2e-server.mjs` with an in-process ES256 JWKS + PKCE `S256` Google OIDC provider exercising full browser sign-in for `stephenvsawyer@gmail.com` (Super Admin) and free members (`401`/`402`/`403` verified).
+- **Next:** **`P2.5` · Provision `ubuntu-vm` and launch live at `https://feltprep.com`** (needs Google Cloud OAuth Web client ID & secret for `https://feltprep.com/api/v1/auth/google/callback` to write into `/etc/web-apps/feltprep/api.env` alongside `FELTPREP_OWNER_EMAILS=stephenvsawyer@gmail.com`; zero SMTP needed).
+
+### Handoff moved from BUILD.md on 2026-12-02
+
 **2026-12-02 · Closed Phase 1 and completed Phase 2 studio web app & cross-browser E2E (`P2.1`–`P2.4`).**
 - **Closed Phase 1:** `P1.4` CI turned green on `c4aa651` ([run 46880626512](https://github.com/dunamismax/feltprep/actions/runs/46880626512)); Phase 1 and older handoff moved verbatim to `docs/build-history.md`.
 - **Study Workbench, Setup, Library & Hosted Auth (`P2.1`–`P2.3`):** Built typed API/SSE client, PioSOLVER range parser, Tournament ICM validator, WCAG-verified `combo_ev_weights` 13×13 Strategy/EV/Regret/Equity/EQR grid, 4-color Combo Inspector, 52-Card Runout Explorer, one-screen `/setup` with Board Picker + debounced preflight + SVG convergence curve + Cancel/Solve Deeper, `/library` with filters/rename/delete/export/structure-guarded import, and `SignInSheet` + `/auth/verify` magic-link flow — zero inline styles/scripts under strict CSP.
