@@ -25,8 +25,10 @@ pub const MAX_NOTES_CHARS: usize = 10_000;
 pub const MAX_TAGS: usize = 20;
 pub const MAX_TAG_CHARS: usize = 40;
 
-/// Stable UUID for the bundled curated Turn SRP example (`turn-srp-qjh2h8c.fpsol`).
+/// Stable UUIDs for the bundled curated examples (`solutions/examples/*.fpsol`).
 pub const FEATURED_TURN_SRP_ID: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+pub const FEATURED_RIVER_SRP_ID: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+pub const FEATURED_FLOP_SRP_ID: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0003);
 
 pub struct FeaturedExampleSpec {
     pub id: Uuid,
@@ -35,18 +37,42 @@ pub struct FeaturedExampleSpec {
     pub title: &'static str,
     pub notes: &'static str,
     pub tags: &'static [&'static str],
+    pub storage_mode: Storage,
 }
 
 /// Curated pre-solved examples bundled with FeltPrep and seeded idempotently on boot.
-pub const FEATURED_EXAMPLES: &[FeaturedExampleSpec] = &[FeaturedExampleSpec {
-    id: FEATURED_TURN_SRP_ID,
-    slug: "turn-srp-qjh2h8c",
-    filename: "turn-srp-qjh2h8c.fpsol",
-    title: "BTN vs BB · Turn SRP (Qs Jh 2h 8c)",
-    notes: "Curated 100bb single-raised pot starting on the turn (Qs Jh 2h 8c, pot 5.5, stack 97.5). \
-            Solved in f32 to under 0.10% pot measured exploitability.",
-    tags: &["featured", "turn", "srp", "100bb", "btn-vs-bb"],
-}];
+pub const FEATURED_EXAMPLES: &[FeaturedExampleSpec] = &[
+    FeaturedExampleSpec {
+        id: FEATURED_TURN_SRP_ID,
+        slug: "turn-srp-qjh2h8c",
+        filename: "turn-srp-qjh2h8c.fpsol",
+        title: "BTN vs BB · Turn SRP (Qs Jh 2h 8c)",
+        notes: "Curated 100bb single-raised pot starting on the turn (Qs Jh 2h 8c, pot 5.5, stack 97.5). \
+                Solved in f32 to under 0.10% pot measured exploitability.",
+        tags: &["featured", "turn", "srp", "100bb", "btn-vs-bb"],
+        storage_mode: Storage::F32,
+    },
+    FeaturedExampleSpec {
+        id: FEATURED_RIVER_SRP_ID,
+        slug: "river-srp-qjh2h8c4d",
+        filename: "river-srp-qjh2h8c4d.fpsol",
+        title: "BTN vs BB · River SRP (Qs Jh 2h 8c 4d)",
+        notes: "Curated 100bb single-raised river spot (Qs Jh 2h 8c 4d, pot 14.0, stack 88.0) with 33%/75%/all-in \
+                sizings. Solved in f32 to under 0.10% pot measured exploitability.",
+        tags: &["featured", "river", "srp", "100bb", "btn-vs-bb"],
+        storage_mode: Storage::F32,
+    },
+    FeaturedExampleSpec {
+        id: FEATURED_FLOP_SRP_ID,
+        slug: "flop-srp-qjh2h",
+        filename: "flop-srp-qjh2h.fpsol",
+        title: "Flop Study · Qs Jh 2h (i16 · 1,226 runouts)",
+        notes: "Curated full-tree flop spot (Qs Jh 2h, pot 6.0, stack 40.0, all 49 turn × 48 river runouts). \
+                Solved in i16 quantized storage to 0.21% pot measured exploitability.",
+        tags: &["featured", "flop", "i16", "multi-street"],
+        storage_mode: Storage::I16,
+    },
+];
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct SolutionRow {
@@ -296,13 +322,12 @@ pub async fn list_solutions(db: &PgPool, viewer: Viewer, f: &ListFilter) -> ApiR
     Ok((rows.into_iter().map(SolutionSummary::from).collect(), total.0.max(0) as u64))
 }
 
-/// Returns all bundled featured examples, oldest-seeded first (canonical turn spot first).
+/// Returns all bundled featured examples in stable canonical order (Turn default, River, Flop).
 pub async fn list_featured(db: &PgPool) -> ApiResult<Vec<SolutionSummary>> {
-    let rows =
-        sqlx::query_as::<_, SolutionRow>(select_solutions!("WHERE is_featured = true ORDER BY created_at ASC, id ASC"))
-            .fetch_all(db)
-            .await
-            .map_err(ApiError::db)?;
+    let rows = sqlx::query_as::<_, SolutionRow>(select_solutions!("WHERE is_featured = true ORDER BY id ASC"))
+        .fetch_all(db)
+        .await
+        .map_err(ApiError::db)?;
     Ok(rows.into_iter().map(SolutionSummary::from).collect())
 }
 
@@ -753,7 +778,7 @@ pub async fn seed_featured_examples(db: &PgPool, data_dir: &Path, examples_dir: 
              ) VALUES ( \
                  $1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, \
                  $10, $11, $12, $13, $14, $15, \
-                 $16, $17, 'f32', $18, 0, true \
+                 $16, $17, $18, $19, 0, true \
              ) \
              ON CONFLICT (id) DO UPDATE SET \
                  slug = EXCLUDED.slug, \
@@ -772,6 +797,7 @@ pub async fn seed_featured_examples(db: &PgPool, data_dir: &Path, examples_dir: 
                  root_ev_ip = EXCLUDED.root_ev_ip, \
                  node_count = EXCLUDED.node_count, \
                  has_locks = EXCLUDED.has_locks, \
+                 storage_mode = EXCLUDED.storage_mode, \
                  file_bytes = EXCLUDED.file_bytes, \
                  is_featured = true, \
                  updated_at = now()",
@@ -793,6 +819,7 @@ pub async fn seed_featured_examples(db: &PgPool, data_dir: &Path, examples_dir: 
         .bind(sol.meta.root_evs.zero_sum[1])
         .bind(sol.node_count as i32)
         .bind(!sol.config.locks.is_empty())
+        .bind(spec.storage_mode.as_str())
         .bind(bytes_len as i64)
         .execute(db)
         .await

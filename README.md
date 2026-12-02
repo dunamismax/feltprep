@@ -38,15 +38,15 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 
 ## Status and roadmap
 
-**Phase 1 implemented (`P1.1`–`P1.4`); Phase 2 (`Study Workbench` & `feltprep.com` launch) next.** Built on a clean snapshot of `ucsandman/postflop`’s audited Rust engine (`5fc7ee3`) with `MatthewPDingle/GTOpen` (`5983432`) under [`reference/gtopen/`](reference/gtopen/) as an independent cross-check oracle.
+**Phase 1 complete and Phase 2 studio built (`P2.1`–`P2.4`); live launch at `feltprep.com` (`P2.5`) next.** Built on a clean snapshot of `ucsandman/postflop`’s audited Rust engine (`5fc7ee3`) with `MatthewPDingle/GTOpen` (`5983432`) under [`reference/gtopen/`](reference/gtopen/) as an independent cross-check oracle.
 
 [BUILD.md](BUILD.md) tracks every open step and acceptance criterion starting at **Now**, and [docs/roadmap.md](docs/roadmap.md) explains why the phases come in this order.
 
 | Phase | What | Status |
 | --- | --- | --- |
 | 0 | Baseline, measurements, and repository foundation: upstream seed, river/turn/flop benchmarks, server-ready engine APIs + `.fpsol`, CI, SvelteKit 3 + Svelte 5 + design kit | Done (`P0.1`–`P0.4`) |
-| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Google OAuth + email login + hosted subscription guard | Implemented (`P1.1`–`P1.4`; `P1.4` awaiting CI) |
-| 2 | First complete workflow, live launch at `feltprep.com` & Stripe billing: Study Workbench, one-screen Custom Setup, Save/Reopen Library + Sign-in UI, River/Turn/Flop E2E, live `hosted` deploy on `ubuntu-vm`, Stripe subscriptions & portal | **Next** (`P2.1` Study Workbench) |
+| 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Google OAuth + email login + hosted subscription guard | Done (`P1.1`–`P1.4`) |
+| 2 | First complete workflow, live launch at `feltprep.com` & Stripe billing: Study Workbench, one-screen Custom Setup, Save/Reopen Library + Sign-in UI, River/Turn/Flop E2E, live `hosted` deploy on `ubuntu-vm`, Stripe subscriptions & portal | **In progress** (`P2.1`–`P2.4` done; `P2.5` live launch next) |
 | 3 | Best-in-class study tools: Studio Range Editor, interactive Node Locking + instant Max-Exploit BR, Side-by-Side Compare + ChipEV vs ICM, Hand Categories / Equity / Blockers, Trainer | Planned |
 | 4 | Aggregate flop reports: canonical subsets (25/47/95/184/1,755 flops), crash-resumable batch runner, texture & hand-class grouping, report comparison, best-size sweep | Planned |
 | 5 | Engine optimization & GTOpen cross-checks: automated cross-check harness, parallel BR & hot-path speedups, suit isomorphism in CFR, PCFR+/CFR+ & `i16` benchmarks | Planned |

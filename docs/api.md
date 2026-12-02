@@ -184,7 +184,7 @@ A finished job's stream sends only the `snapshot` (with `status` and `result`) a
 
 Solutions are persisted atomically as zstd-compressed `.fpsol` archives under `FELTPREP_DATA_DIR/solutions/{id}.fpsol` and indexed in PostgreSQL (`solutions`). Inspection endpoints read through a memory-bounded LRU cache (`FELTPREP_CACHE_MEM_MB`) of validated `SolutionView` instances so warm queries hit RAM without re-reading disk or rebuilding game trees.
 
-On boot (outside `FELTPREP_CANDIDATE=1`), `feltprep-api` idempotently seeds bundled curated examples from `FELTPREP_EXAMPLES_DIR` (default `solutions/examples/`, starting with `turn-srp-qjh2h8c.fpsol` solved to `0.0974%` pot) with `is_featured = true`.
+On boot (outside `FELTPREP_CANDIDATE=1`), `feltprep-api` idempotently seeds bundled curated examples from `FELTPREP_EXAMPLES_DIR` (default `solutions/examples/`: `turn-srp-qjh2h8c.fpsol` in `f32` at `0.0974%` pot as default, `river-srp-qjh2h8c4d.fpsol` in `f32` at `0.0940%` pot, and `flop-srp-qjh2h.fpsol` in `i16` at `0.2102%` pot) with `is_featured = true`.
 
 ### `GET /api/v1/solutions/featured`
 

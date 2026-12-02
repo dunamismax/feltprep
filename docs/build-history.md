@@ -14,6 +14,36 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Phase 1 closed (P1.4) and older handoff moved from BUILD.md on 2026-12-02
+
+## Phase 1 · Rust API server, authentication, and solution storage
+
+**Goal:** Build `feltprep-api` (`server/` crate), a fast, safe, self-hostable native Rust server exposing tree preflight, streaming cancelable solves, PostgreSQL 18 + `.fpsol` solution persistence, warm LRU tree inspection, curated pre-solved examples, and hosted Google/email authentication with strict subscription entitlement gating (`D-14`).
+
+**Exit criteria**
+- [x] Every step below (`P1.1`–`P1.4`) is ticked.
+- [x] `feltprep-api` runs locally against PostgreSQL 18 in both `selfhost` and `hosted` modes, passes full Rust integration tests (`cargo test --release -p feltprep-server`), enforces memory, concurrency, and subscription/auth boundaries, and documents every endpoint in `docs/api.md`.
+
+- [x] **P1.4 · User accounts, Google OAuth, email login, and hosted subscription entitlement guard** · Depends on: P1.3 · Uses D-14, Q-7, Q-8
+  - [x] Add PostgreSQL 18 schema & SQLx migrations for `users` (`id`, `email` normalized lowercase unique, `display_name`, `role`: `member|owner`, `created_at`), `oauth_identities` (`provider`: `google` (+ optional `github`), `provider_subject`, `user_id`), `sessions` (opaque random token stored strictly as SHA-256 hash, `expires_at`, `revoked_at`, issued in `fp_session` cookie with `HttpOnly`, `SameSite=Lax`, `Secure` outside loopback), `email_login_tokens` (SHA-256 hashed 6-digit OTP + magic-link token, 10-minute expiry, single-use, rate-limited per email and hashed IP), and `subscriptions` (`user_id`, `stripe_customer_id`, `stripe_subscription_id`, `status`: `none|trialing|active|past_due|canceled`, `current_period_end`).
+  - [x] Implement slick passwordless auth endpoints:
+    - **Sign in with Google** (`GET /api/v1/auth/google/start`, `GET /api/v1/auth/google/callback`): full OAuth 2.0 / OIDC Authorization Code flow with PKCE (`S256`), signed `state` + `nonce` cookies, verified `id_token` / `email_verified`, account linking by verified email.
+    - **Email login** (`POST /api/v1/auth/email/start`, `POST /api/v1/auth/email/verify`): sends a 6-digit one-time code + one-click magic link via configured SMTP/email adapter (`Q-7`, console log in local dev/test), constant-time hash comparison, zero account enumeration in responses.
+    - **Session lifecycle** (`GET /api/v1/auth/me` returning email, role, entitlement status `can_solve`, subscription state, storage usage; `POST /api/v1/auth/logout`; optional Passkeys / WebAuthn registration & sign-in if cleanly supported under `Q-8`).
+  - [x] Enforce the **`FELTPREP_MODE=hosted` entitlement middleware** strictly across all compute and private-write endpoints:
+    - **Zero unauthenticated solves (`D-14`):** `POST /api/v1/solves`, `POST /api/v1/preflight`, `POST /api/v1/solutions/:id/resume`, `POST /api/v1/solutions/:id/exploit`, `POST /api/v1/solutions/import`, `POST /api/v1/reports`, and all private solution mutations return `401 Unauthorized` when signed out and `402 Payment Required` (or `403` with machine-readable `{"code":"subscription_required"}`) when signed in without an active subscription or `owner` role (`FELTPREP_OWNER_EMAILS`).
+    - Private solutions and jobs enforce `row.user_id == session.user_id` on every read/write/SSE stream (returning `404` for other users' IDs so IDs never leak).
+    - Under `FELTPREP_MODE=selfhost`, the middleware bypasses subscription checks cleanly (local single-user mode) so anyone cloning the MIT repo runs with zero friction.
+    - Rust integration tests verify every endpoint under both `hosted` (anonymous → `401`, free user → `402/403`, active subscriber → `200`, owner → `200`, cross-user access → `404`) and `selfhost` (`200`).
+  Evidence (2026-12-02): Added `0003_accounts_auth.sql` (with `user_id` FKs on `solve_jobs` & `solutions`), `email.rs` (async SMTP over rustls via `lettre` + dev log + test capture), `auth.rs` (SHA-256 `fp_session`, `Entitled` `401`/`402`, `Viewer` per-user isolation), `routes/auth.rs` (`/auth/me`, `/auth/logout`, constant-time OTP + magic-link with 5-try lockout & per-email/IP rate limits, Google OIDC + PKCE `S256` + JWKS verification + verified-email linking), `docs/api.md`, `web/src/lib/solver/api-types.ts`, and `licenses/rust-crates.md`. Verified by 33 server unit+PostgreSQL integration tests (including local mock ES256 OIDC JWKS server), full workspace release suite, web gate (6/6 Playwright), and live hosted `feltprep-api` binary smoke test (`migrate=ok`, `featured=200`, `anon=401`, `free=402`, `owner=200`, `logout=401`).
+  CI: green on `c4aa651` ([run 46880626512](https://github.com/dunamismax/feltprep/actions/runs/46880626512): Rust with PostgreSQL 18, Web, E2E Chromium/Firefox/WebKit).
+
+**2026-12-01 · Completed Phase 0 (`P0.2`, `P0.3`, and `P0.4`).**
+- **Benchmarks & RSS telemetry (`P0.2`, `3f67bc4`):** Added cross-platform `engine::telemetry`, canonical spot configs (`benchmarks/spots/{river-srp,turn-srp,flop-small,flop-srp}.toml`), and `solver bench`; verified `verify_1m` (1M hands, 0 mismatches), `bench_eval` (59.0 M evals/s), and all 4 spots in `f32`/`i16` (`flop-srp` 830k nodes: 1,494 MiB `f32` / 835 MiB `i16` peak RSS) under heavy concurrent Mac load (`nice -n 19`) in `docs/benchmarks.md`.
+- **Engine primitives, `engine::query`, and `.fpsol` (`P0.3`, `be06cac`):** Added lock-free `Solver::run_with_cancel`, `SolveProgress`, lossless `SolverCheckpoint` / `from_checkpoint` / `continue_solve`, shared `engine::query` (wired into `wasm/` and `cli/`), and zstd + 4-lane `f32` byte-shuffled `.fpsol` archives (`fixture-turn.json`: 4.06× smaller, 7.18 ms load; `flop-small`: 13.44× smaller, 33.06 ms load; pinned `zstd 0.13.6` + `sha2 0.10.9` in `licenses/rust-crates.md`).
+- **CI, SvelteKit 3 scaffold & design kit (`P0.4`):** Cleaned all Rust `1.99.1` clippy lints + `cargo fmt` (`2652402`, 5/5 `fingerprint.rs` bit-identical), added path-filtered `.github/workflows/test.yml` + `.github/ci-changes.py` (8/8 tests + `actionlint` clean), and built `web/` (SvelteKit `3.4.0` using `#lib/*` imports + `vite.config.ts` adapter config, Svelte `5.58.1`, Tailwind `4.3.5`, 52 4-color SVG cards + 10 icons, WCAG 2.2 AA contrast proof, strict CSP boot externalizer + `#svelte-announcer` inline-style strip, and `/style` with zero axe/CSP violations across Chromium desktop & mobile).
+- **Next:** Verify `P0.4` CI turns green on `main` (`gh run list --limit 3`), move closed Phase 0 steps to `docs/build-history.md`, and start **`P1.1`** (`server/` Axum + PostgreSQL 18 `feltprep-api`).
+
 ### Step P1.3 and older handoff moved from BUILD.md on 2026-12-02
 
 - [x] **P1.3 · Solution library persistence, warm LRU cache, inspection API, and curated example** · Depends on: P1.2

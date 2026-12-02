@@ -670,8 +670,10 @@ async fn static_dir_serves_the_bundle_with_spa_fallback() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn featured_example_seeds_idempotently_and_is_inspectable_without_auth_in_hosted_mode() {
     let Some(app) = spawn_app(Mode::Hosted, |_| {}).await else { return };
-    assert_eq!(app.seed_featured().await, 1);
-    assert_eq!(app.seed_featured().await, 1, "seeding twice must be idempotent");
+    let expected = feltprep_server::store::FEATURED_EXAMPLES.len();
+    assert_eq!(expected, 3, "bundled turn, river, and flop curated examples");
+    assert_eq!(app.seed_featured().await, expected);
+    assert_eq!(app.seed_featured().await, expected, "seeding twice must be idempotent");
 
     // Seed a private solution row owned by another user to verify strict isolation.
     let private_id = Uuid::new_v4();
@@ -694,23 +696,32 @@ async fn featured_example_seeds_idempotently_and_is_inspectable_without_auth_in_
     .await
     .unwrap();
 
-    // Unauthenticated hosted caller can inspect featured examples freely (D-5).
+    // Unauthenticated hosted caller can inspect all three featured examples freely (D-5).
     let feat = app.get("/api/v1/solutions/featured").await;
     assert_eq!(feat.status, StatusCode::OK, "{}", feat.body);
-    assert_eq!(feat.body["items"].as_array().unwrap().len(), 1);
+    let items = feat.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), expected);
     assert_eq!(feat.body["default"]["slug"], "turn-srp-qjh2h8c");
     assert_eq!(feat.body["default"]["is_featured"], true);
     assert!(
         feat.body["default"]["exploitability_pct"].as_f64().unwrap() <= 0.15,
         "curated turn spot must be solved to <= 0.15% pot"
     );
+    let river = items.iter().find(|i| i["slug"] == "river-srp-qjh2h8c4d").expect("curated river example");
+    assert_eq!(river["street"], "river");
+    assert_eq!(river["storage_mode"], "f32");
+    assert!(river["exploitability_pct"].as_f64().unwrap() <= 0.15);
+    let flop = items.iter().find(|i| i["slug"] == "flop-srp-qjh2h").expect("curated flop example");
+    assert_eq!(flop["street"], "flop");
+    assert_eq!(flop["storage_mode"], "i16");
+    assert!(flop["exploitability_pct"].as_f64().unwrap() <= 0.30);
     let fid = feat.body["default"]["id"].as_str().unwrap().to_string();
 
     // Listing in hosted mode while signed out shows ONLY featured examples, never private rows.
     let list = app.get("/api/v1/solutions").await;
     assert_eq!(list.status, StatusCode::OK);
-    assert_eq!(list.body["total"], 1);
-    assert_eq!(list.body["items"][0]["id"], fid);
+    assert_eq!(list.body["total"], expected);
+    assert!(list.body["items"].as_array().unwrap().iter().all(|i| i["is_featured"] == true));
 
     // Private solution IDs return 404 (never leaking existence).
     assert_eq!(app.get(&format!("/api/v1/solutions/{private_id}")).await.status, StatusCode::NOT_FOUND);
@@ -797,7 +808,7 @@ async fn featured_example_seeds_idempotently_and_is_inspectable_without_auth_in_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn library_crud_filtering_ev_weight_invariants_and_featured_read_only() {
     let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
-    assert_eq!(app.seed_featured().await, 1);
+    assert_eq!(app.seed_featured().await, feltprep_server::store::FEATURED_EXAMPLES.len());
 
     // Featured solutions cannot be mutated or deleted even in selfhost mode.
     let fid = feltprep_server::store::FEATURED_TURN_SRP_ID;

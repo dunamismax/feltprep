@@ -17,6 +17,12 @@ export default defineConfig({
 			inlineStyleThreshold: 0
 		})
 	],
+	server: {
+		proxy: {
+			'/api': 'http://127.0.0.1:4326',
+			'/healthz': 'http://127.0.0.1:4326'
+		}
+	},
 	test: {
 		include: ['src/**/*.spec.ts']
 	}

@@ -129,11 +129,36 @@ jobs:
       needs.changes.outputs.e2e == 'true' &&
       (needs.web.result == 'success' || needs.web.result == 'skipped')
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: feltprep
+          POSTGRES_PASSWORD: feltprep
+          POSTGRES_DB: feltprep_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feltprep -d feltprep_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CARGO_TERM_COLOR: always
+      FELTPREP_E2E_DATABASE_URL: postgres://feltprep:feltprep@localhost:5432/feltprep_test
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build feltprep-api release binary
+        run: cargo build --release -p feltprep-server --locked
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -148,15 +173,19 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: web
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright browsers
+        working-directory: web
         run: pnpm exec playwright install --with-deps chromium firefox webkit
 
       - name: Build static bundle
+        working-directory: web
         run: pnpm build
 
       - name: Run Playwright E2E across all browsers
+        working-directory: web
         run: pnpm e2e
 
   summary:

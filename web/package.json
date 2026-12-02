@@ -21,7 +21,8 @@
 		"format": "prettier --write .",
 		"test": "vitest run",
 		"art": "node scripts/art/generate.mjs",
-		"e2e": "playwright test"
+		"e2e": "playwright test",
+		"e2e:live": "LIVE_URL=${LIVE_URL:-https://feltprep.com} playwright test"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",

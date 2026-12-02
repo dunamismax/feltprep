@@ -1,16 +1,26 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { iconAssetPath } from '#lib/art/manifest.ts';
+	import SignInSheet from '#lib/components/SignInSheet.svelte';
+	import { appSession } from '#lib/solver/session.svelte.ts';
 	import '../styles/theme.css';
 	import '../styles/kit.css';
 
 	let { children }: { children: Snippet } = $props();
 
 	const homeHref = resolve('/');
+	const setupHref = resolve('/setup');
+	const libraryHref = resolve('/library');
 	const styleHref = resolve('/style');
 	const logoSrc = iconAssetPath('logo');
+
+	onMount(() => {
+		void appSession.ensureLoaded();
+	});
+
+	const isWideRoute = $derived(page.url.pathname === '/' || page.url.pathname.startsWith('/setup'));
 </script>
 
 <header class="fp-header">
@@ -18,24 +28,72 @@
 		<img src={logoSrc} alt="" width="28" height="28" />
 		<span>FeltPrep</span>
 	</a>
-	<nav class="fp-nav" aria-label="Primary navigation">
-		<a
-			class="fp-nav-link"
-			href={homeHref}
-			aria-current={page.url.pathname === '/' ? 'page' : undefined}
-		>
-			Workbench
-		</a>
-		<a
-			class="fp-nav-link"
-			href={styleHref}
-			aria-current={page.url.pathname.startsWith('/style') ? 'page' : undefined}
-		>
-			Design Kit
-		</a>
-	</nav>
+
+	<div class="fp-header-right">
+		<nav class="fp-nav" aria-label="Primary navigation">
+			<a
+				class="fp-nav-link"
+				href={homeHref}
+				aria-current={page.url.pathname === '/' ? 'page' : undefined}
+			>
+				Workbench
+			</a>
+			<a
+				class="fp-nav-link"
+				href={setupHref}
+				aria-current={page.url.pathname.startsWith('/setup') ? 'page' : undefined}
+			>
+				New Spot
+			</a>
+			<a
+				class="fp-nav-link"
+				href={libraryHref}
+				aria-current={page.url.pathname.startsWith('/library') ? 'page' : undefined}
+			>
+				Library
+			</a>
+			<a
+				class="fp-nav-link"
+				href={styleHref}
+				aria-current={page.url.pathname.startsWith('/style') ? 'page' : undefined}
+			>
+				Design Kit
+			</a>
+		</nav>
+
+		{#if appSession.isHosted}
+			{#if appSession.auth?.authenticated && appSession.auth.user}
+				<button
+					type="button"
+					class="fp-account-pill"
+					data-testid="account-pill"
+					onclick={() => appSession.openSignIn()}
+					title="Open account and subscription status"
+				>
+					<span>{appSession.auth.user.email}</span>
+					<span class="fp-tier-badge {appSession.canSolve ? '' : 'fp-tier-badge-warn'}">
+						{appSession.auth.user.role === 'owner' ? 'Owner' : appSession.canSolve ? 'Pro' : 'Free'}
+					</span>
+				</button>
+			{:else}
+				<button
+					type="button"
+					class="fp-btn fp-btn-primary fp-btn-sm"
+					onclick={() => appSession.openSignIn()}
+				>
+					Sign In
+				</button>
+			{/if}
+		{:else if appSession.loaded}
+			<span class="fp-badge-subtle" title="Self-hosted MIT mode — zero subscription wall">
+				Self-Host
+			</span>
+		{/if}
+	</div>
 </header>
 
-<main class="fp-container">
+<main class={isWideRoute ? 'fp-container-wide' : 'fp-container'}>
 	{@render children()}
 </main>
+
+<SignInSheet />

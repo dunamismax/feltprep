@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
-for (const route of ['/', '/style']) {
+for (const route of ['/', '/setup', '/library', '/style']) {
 	test(`${route} renders cleanly with zero axe WCAG 2.2 AA violations and zero inline code`, async ({
 		page
 	}) => {
@@ -34,15 +34,21 @@ for (const route of ['/', '/style']) {
 
 		await expect(page.locator('h1')).toBeVisible();
 
-		// Verify all visible playing-card SVGs loaded cleanly
-		const cardImgs = page.locator('img.fp-playing-card');
-		const cardCount = await cardImgs.count();
-		expect(cardCount).toBeGreaterThan(0);
-		for (let i = 0; i < cardCount; i += 1) {
-			const naturalWidth = await cardImgs
-				.nth(i)
-				.evaluate((el: HTMLImageElement) => el.naturalWidth);
-			expect(naturalWidth, `card image #${i} failed to load`).toBeGreaterThan(0);
+		if (route === '/') {
+			await expect(page.getByRole('heading', { name: /BTN vs BB · Turn SRP/i })).toBeVisible();
+			await expect(page.locator('.fp-mcell')).toHaveCount(169);
+		}
+
+		if (route === '/' || route === '/style' || route === '/library') {
+			const cardImgs = page.locator('img.fp-playing-card');
+			const cardCount = await cardImgs.count();
+			expect(cardCount).toBeGreaterThan(0);
+			for (let i = 0; i < cardCount; i += 1) {
+				const naturalWidth = await cardImgs
+					.nth(i)
+					.evaluate((el: HTMLImageElement) => el.naturalWidth);
+				expect(naturalWidth, `card image #${i} failed to load`).toBeGreaterThan(0);
+			}
 		}
 
 		// Verify strict CSP DOM invariants: zero inline <script>, zero inline <style>,

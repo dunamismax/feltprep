@@ -1,0 +1,362 @@
+/**
+ * Typed HTTP and Server-Sent Events client for `feltprep-api` (`/api/v1/*`).
+ */
+
+import type {
+	ActionView,
+	ApiErrorBody,
+	ApiErrorResponse,
+	AuthMeResponse,
+	ConfigResponse,
+	EmailStartRequest,
+	EmailStartResponse,
+	EmailVerifyRequest,
+	FeaturedSolutionsResponse,
+	HealthzResponse,
+	JobEvent,
+	JobView,
+	NodeAnalysisView,
+	NodeSnapshot,
+	PatchSolutionRequest,
+	Player,
+	PreflightRequest,
+	PreflightResponse,
+	ResumeRequest,
+	RunoutMatrix,
+	SolutionDetail,
+	SolutionListResponse,
+	SolutionSummary,
+	SolveRequest,
+	Street
+} from './api-types.ts';
+
+export class ApiClientError extends Error {
+	readonly status: number;
+	readonly code: string;
+	readonly body: ApiErrorBody;
+
+	constructor(status: number, body: ApiErrorBody) {
+		super(body.message || `API error (${status})`);
+		this.name = 'ApiClientError';
+		this.status = status;
+		this.code = body.code || 'unknown';
+		this.body = body;
+	}
+}
+
+async function parseJsonOrThrow<T>(res: Response): Promise<T> {
+	const ct = res.headers.get('content-type') ?? '';
+	if (!res.ok) {
+		if (ct.includes('application/json')) {
+			try {
+				const parsed = (await res.json()) as Partial<ApiErrorResponse>;
+				if (parsed.error) {
+					throw new ApiClientError(res.status, parsed.error);
+				}
+			} catch (err) {
+				if (err instanceof ApiClientError) throw err;
+			}
+		}
+		throw new ApiClientError(res.status, {
+			code: res.status === 404 ? 'not_found' : 'http_error',
+			message: `Request failed with HTTP ${res.status}`
+		});
+	}
+	if (res.status === 204) {
+		return undefined as T;
+	}
+	if (!ct.includes('application/json')) {
+		throw new ApiClientError(res.status, {
+			code: 'unexpected_content_type',
+			message: `Expected JSON response from API, received ${ct || 'unknown content type'}`
+		});
+	}
+	return (await res.json()) as T;
+}
+
+async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+	const res = await fetch(path, {
+		method: 'GET',
+		credentials: 'same-origin',
+		headers: { accept: 'application/json' },
+		signal
+	});
+	return parseJsonOrThrow<T>(res);
+}
+
+async function apiSend<T>(
+	method: 'POST' | 'PATCH' | 'DELETE',
+	path: string,
+	body?: unknown,
+	signal?: AbortSignal
+): Promise<T> {
+	const headers: Record<string, string> = { accept: 'application/json' };
+	const init: RequestInit = {
+		method,
+		credentials: 'same-origin',
+		headers,
+		signal
+	};
+	if (body !== undefined) {
+		headers['content-type'] = 'application/json';
+		init.body = JSON.stringify(body);
+	}
+	const res = await fetch(path, init);
+	return parseJsonOrThrow<T>(res);
+}
+
+export function getHealthz(signal?: AbortSignal): Promise<HealthzResponse> {
+	return apiGet<HealthzResponse>('/healthz', signal);
+}
+
+export function getConfig(signal?: AbortSignal): Promise<ConfigResponse> {
+	return apiGet<ConfigResponse>('/api/v1/config', signal);
+}
+
+export function getAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+	return apiGet<AuthMeResponse>('/api/v1/auth/me', signal);
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+	return apiSend<{ ok: boolean }>('POST', '/api/v1/auth/logout');
+}
+
+export function startEmailLogin(req: EmailStartRequest): Promise<EmailStartResponse> {
+	return apiSend<EmailStartResponse>('POST', '/api/v1/auth/email/start', req);
+}
+
+export function verifyEmailLogin(req: EmailVerifyRequest): Promise<AuthMeResponse> {
+	return apiSend<AuthMeResponse>('POST', '/api/v1/auth/email/verify', req);
+}
+
+export function googleAuthStartUrl(nextPath = '/'): string {
+	const params = new URLSearchParams();
+	if (nextPath && nextPath.startsWith('/')) {
+		params.set('next', nextPath);
+	}
+	const qs = params.toString();
+	return qs ? `/api/v1/auth/google/start?${qs}` : '/api/v1/auth/google/start';
+}
+
+export function getFeaturedSolutions(signal?: AbortSignal): Promise<FeaturedSolutionsResponse> {
+	return apiGet<FeaturedSolutionsResponse>('/api/v1/solutions/featured', signal);
+}
+
+export interface ListSolutionsParams {
+	street?: Street | '';
+	board?: string;
+	tag?: string;
+	q?: string;
+	payoff_unit?: 'chips' | 'cste' | '';
+	featured?: boolean;
+	limit?: number;
+	offset?: number;
+}
+
+export function listSolutions(
+	params: ListSolutionsParams = {},
+	signal?: AbortSignal
+): Promise<SolutionListResponse> {
+	const qs = new URLSearchParams();
+	if (params.street) qs.set('street', params.street);
+	if (params.board?.trim()) qs.set('board', params.board.trim());
+	if (params.tag?.trim()) qs.set('tag', params.tag.trim());
+	if (params.q?.trim()) qs.set('q', params.q.trim());
+	if (params.payoff_unit) qs.set('payoff_unit', params.payoff_unit);
+	if (params.featured !== undefined) qs.set('featured', String(params.featured));
+	if (params.limit !== undefined) qs.set('limit', String(params.limit));
+	if (params.offset !== undefined) qs.set('offset', String(params.offset));
+	const query = qs.toString();
+	return apiGet<SolutionListResponse>(
+		query ? `/api/v1/solutions?${query}` : '/api/v1/solutions',
+		signal
+	);
+}
+
+export function getSolution(idOrSlug: string, signal?: AbortSignal): Promise<SolutionDetail> {
+	return apiGet<SolutionDetail>(`/api/v1/solutions/${encodeURIComponent(idOrSlug)}`, signal);
+}
+
+export function patchSolution(id: string, req: PatchSolutionRequest): Promise<SolutionSummary> {
+	return apiSend<SolutionSummary>('PATCH', `/api/v1/solutions/${encodeURIComponent(id)}`, req);
+}
+
+export function deleteSolution(id: string): Promise<void> {
+	return apiSend<void>('DELETE', `/api/v1/solutions/${encodeURIComponent(id)}`);
+}
+
+export function exportSolutionUrl(id: string, format: 'fpsol' | 'json'): string {
+	return `/api/v1/solutions/${encodeURIComponent(id)}/export?format=${format}`;
+}
+
+export async function importSolution(
+	file: File,
+	opts: { title?: string; notes?: string; tags?: string[] } = {}
+): Promise<SolutionSummary> {
+	const qs = new URLSearchParams();
+	if (opts.title?.trim()) qs.set('title', opts.title.trim());
+	if (opts.notes?.trim()) qs.set('notes', opts.notes.trim());
+	if (opts.tags && opts.tags.length > 0) qs.set('tags', opts.tags.join(','));
+	const lower = file.name.toLowerCase();
+	const isJson = lower.endsWith('.json') || file.type === 'application/json';
+	const contentType = isJson ? 'application/json' : 'application/octet-stream';
+	const bytes = await file.arrayBuffer();
+	const url = qs.toString()
+		? `/api/v1/solutions/import?${qs.toString()}`
+		: '/api/v1/solutions/import';
+	const res = await fetch(url, {
+		method: 'POST',
+		credentials: 'same-origin',
+		headers: {
+			accept: 'application/json',
+			'content-type': contentType
+		},
+		body: bytes
+	});
+	return parseJsonOrThrow<SolutionSummary>(res);
+}
+
+export function getNodeSnapshot(
+	solutionId: string,
+	nodeId: number,
+	player?: Player,
+	signal?: AbortSignal
+): Promise<NodeSnapshot> {
+	const qs = player !== undefined ? `?player=${player}` : '';
+	return apiGet<NodeSnapshot>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/nodes/${nodeId}${qs}`,
+		signal
+	);
+}
+
+export function getNodeAnalysis(
+	solutionId: string,
+	nodeId: number,
+	player?: Player,
+	signal?: AbortSignal
+): Promise<NodeAnalysisView> {
+	const qs = player !== undefined ? `?player=${player}` : '';
+	return apiGet<NodeAnalysisView>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/nodes/${nodeId}/analysis${qs}`,
+		signal
+	);
+}
+
+export function getNodeRunouts(
+	solutionId: string,
+	nodeId: number,
+	opts: { player?: Player; comboIndex?: number | null; combo?: string | null } = {},
+	signal?: AbortSignal
+): Promise<RunoutMatrix> {
+	const qs = new URLSearchParams();
+	if (opts.player !== undefined) qs.set('player', String(opts.player));
+	if (opts.comboIndex !== undefined && opts.comboIndex !== null) {
+		qs.set('combo_index', String(opts.comboIndex));
+	} else if (opts.combo) {
+		qs.set('combo', opts.combo);
+	}
+	const query = qs.toString();
+	return apiGet<RunoutMatrix>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/nodes/${nodeId}/runouts${query ? `?${query}` : ''}`,
+		signal
+	);
+}
+
+export function postPreflight(
+	req: PreflightRequest,
+	signal?: AbortSignal
+): Promise<PreflightResponse> {
+	return apiSend<PreflightResponse>('POST', '/api/v1/preflight', req, signal);
+}
+
+export function postSolve(req: SolveRequest): Promise<JobView> {
+	return apiSend<JobView>('POST', '/api/v1/solves', req);
+}
+
+export function getSolveJob(id: string, signal?: AbortSignal): Promise<JobView> {
+	return apiGet<JobView>(`/api/v1/solves/${encodeURIComponent(id)}`, signal);
+}
+
+export function listSolveJobs(limit = 20, signal?: AbortSignal): Promise<{ items: JobView[] }> {
+	return apiGet<{ items: JobView[] }>(`/api/v1/solves?limit=${limit}`, signal);
+}
+
+export function cancelSolveJob(id: string): Promise<JobView> {
+	return apiSend<JobView>('POST', `/api/v1/solves/${encodeURIComponent(id)}/cancel`);
+}
+
+export function resumeSolution(solutionId: string, req: ResumeRequest = {}): Promise<JobView> {
+	return apiSend<JobView>(
+		'POST',
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/resume`,
+		req
+	);
+}
+
+export interface JobEventHandlers {
+	onSnapshot: (job: JobView) => void;
+	onEvent: (event: JobEvent) => void;
+	onError?: (err: Event) => void;
+}
+
+/**
+ * Opens an EventSource for `/api/v1/solves/:id/events`, dispatches typed `snapshot`
+ * and live lifecycle events, closes automatically on terminal states, and returns an
+ * idempotent teardown callback.
+ */
+export function subscribeJobEvents(eventsUrl: string, handlers: JobEventHandlers): () => void {
+	const es = new EventSource(eventsUrl, { withCredentials: true });
+	let closed = false;
+
+	const close = () => {
+		if (!closed) {
+			closed = true;
+			es.close();
+		}
+	};
+
+	const parseData = <T>(ev: MessageEvent<string>): T | null => {
+		try {
+			return JSON.parse(ev.data) as T;
+		} catch {
+			return null;
+		}
+	};
+
+	es.addEventListener('snapshot', (ev) => {
+		const job = parseData<JobView>(ev as MessageEvent<string>);
+		if (!job) return;
+		handlers.onSnapshot(job);
+		if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'failed') {
+			close();
+		}
+	});
+
+	for (const kind of [
+		'queued',
+		'started',
+		'progress',
+		'completed',
+		'cancelled',
+		'failed'
+	] as const) {
+		es.addEventListener(kind, (ev) => {
+			const payload = parseData<JobEvent>(ev as MessageEvent<string>);
+			if (!payload) return;
+			handlers.onEvent(payload);
+			if (kind === 'completed' || kind === 'cancelled' || kind === 'failed') {
+				close();
+			}
+		});
+	}
+
+	es.onerror = (err) => {
+		if (!closed && handlers.onError) {
+			handlers.onError(err);
+		}
+	};
+
+	return close;
+}
+
+export type { ActionView };
