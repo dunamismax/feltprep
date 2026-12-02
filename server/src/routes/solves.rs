@@ -154,6 +154,17 @@ pub async fn create(
         check_report_every(req.report_every.unwrap_or_else(|| default_report_every(&req.config)), max_it)?;
     let storage = req.storage.unwrap_or(Storage::F32);
     let stats = measure(&state, req.config.clone()).await?;
+    let est = admission_bytes(&stats, storage, false);
+    if est <= state.config().max_solve_mem_bytes {
+        crate::store::ensure_quota_room(
+            state.db(),
+            &state.config().data_dir,
+            caller.user_id,
+            1,
+            state.config().user_storage_bytes,
+        )
+        .await?;
+    }
     let job = state
         .jobs()
         .submit(NewJob {
@@ -163,7 +174,7 @@ pub async fn create(
             config: req.config,
             storage,
             report_every,
-            estimated_bytes: admission_bytes(&stats, storage, false),
+            estimated_bytes: est,
         })
         .await?;
     Ok(accepted(job.view()))
@@ -342,25 +353,36 @@ pub async fn resume(
     Path(solution_id): Path<Uuid>,
     ApiJson(req): ApiJson<ResumeRequest>,
 ) -> ApiResult<Response> {
-    let row =
-        sqlx::query_as::<_, JobRow>(select_jobs!("WHERE result_solution_id = $1 AND user_id IS NOT DISTINCT FROM $2"))
-            .bind(solution_id)
-            .bind(caller.user_id)
-            .fetch_optional(state.db())
-            .await
-            .map_err(ApiError::db)?
-            .ok_or_else(|| ApiError::not_found("solution"))?;
+    // Check `solutions` first so deleted solutions return 404 and pruned/featured
+    // solutions without checkpoints return 409 `checkpoint_unavailable`.
+    let viewer = crate::auth::Viewer { user_id: caller.user_id, can_read_unowned: caller.user_id.is_none() };
+    let sol_row = crate::store::get_accessible(state.db(), &solution_id.to_string(), viewer).await?;
 
     let ckpt = state.jobs().checkpoints_dir().join(format!("{solution_id}.fpckpt"));
-    if !tokio::fs::try_exists(&ckpt).await.unwrap_or(false) {
+    if sol_row.is_featured || sol_row.checkpoint_bytes <= 0 || !tokio::fs::try_exists(&ckpt).await.unwrap_or(false) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "checkpoint_unavailable",
             "this solution has no warm-start checkpoint; start a new solve instead",
         ));
     }
-    let mut cfg: SolveConfig =
-        serde_json::from_value(row.config).map_err(|e| ApiError::internal("stored config", e))?;
+    let _ = crate::store::touch_checkpoint(state.db(), solution_id).await;
+
+    let job_row =
+        sqlx::query_as::<_, JobRow>(select_jobs!("WHERE result_solution_id = $1 AND user_id IS NOT DISTINCT FROM $2"))
+            .bind(solution_id)
+            .bind(caller.user_id)
+            .fetch_optional(state.db())
+            .await
+            .map_err(ApiError::db)?;
+
+    let mut cfg: SolveConfig = match job_row {
+        Some(row) => serde_json::from_value(row.config).map_err(|e| ApiError::internal("stored config", e))?,
+        None => {
+            let view = state.cache().get_or_load(solution_id).await?;
+            view.solution().config.clone()
+        }
+    };
     let max_it = state.config().max_iterations;
     let additional = req.additional_iterations.unwrap_or(cfg.max_iterations.min(max_it));
     if additional == 0 || additional > max_it {
@@ -372,10 +394,21 @@ pub async fn resume(
         }
         cfg.target_exploitability = t;
     }
-    cfg.max_iterations = (row.iterations.max(0) as u64).saturating_add(additional);
+    cfg.max_iterations = (sol_row.iterations.max(0) as u64).saturating_add(additional);
     let report_every = check_report_every(req.report_every.unwrap_or_else(|| default_report_every(&cfg)), max_it)?;
-    let storage = storage_of(&row.storage_mode);
+    let storage = storage_of(&sol_row.storage_mode);
     let stats = measure(&state, cfg.clone()).await?;
+    let est = admission_bytes(&stats, storage, true);
+    if est <= state.config().max_solve_mem_bytes {
+        crate::store::ensure_quota_room(
+            state.db(),
+            &state.config().data_dir,
+            caller.user_id,
+            1,
+            state.config().user_storage_bytes,
+        )
+        .await?;
+    }
     let job = state
         .jobs()
         .submit(NewJob {
@@ -385,7 +418,7 @@ pub async fn resume(
             storage,
             report_every,
             iterations_budget: additional,
-            estimated_bytes: admission_bytes(&stats, storage, true),
+            estimated_bytes: est,
         })
         .await?;
     Ok(accepted(job.view()))

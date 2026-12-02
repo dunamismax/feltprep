@@ -131,17 +131,28 @@ async fn serve(config: Config) -> Result<(), String> {
             max_concurrent_solves: config.max_concurrent_solves,
             max_queue_len: config.max_queue_len,
             retention: Duration::from_secs(config.job_retention_secs),
+            user_storage_bytes: config.user_storage_bytes,
+            checkpoint_ttl_secs: config.checkpoint_ttl_secs,
+            max_checkpoint_disk_bytes: config.max_checkpoint_disk_bytes,
         },
         !config.candidate,
     )?;
     if !config.candidate {
         jobs.prepare_dirs().map_err(|e| format!("cannot create data directories: {e}"))?;
+        if let Some(examples_dir) = config.resolved_examples_dir() {
+            let n = feltprep_server::store::seed_featured_examples(&pool, &config.data_dir, &examples_dir).await?;
+            tracing::info!(examples = n, dir = %examples_dir.display(), "featured examples ready");
+        } else {
+            tracing::warn!("no featured examples directory found; set FELTPREP_EXAMPLES_DIR if needed");
+        }
+        jobs.prune_checkpoints().await;
         let sweeper = jobs.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
             loop {
                 tick.tick().await;
                 sweeper.sweep();
+                sweeper.prune_checkpoints().await;
             }
         });
     }

@@ -58,6 +58,18 @@ pub struct Config {
     pub max_iterations: u64,
     /// Request body cap for JSON endpoints.
     pub max_body_bytes: usize,
+    /// Request body cap for `.fpsol` / `.json` solution imports (`POST /api/v1/solutions/import`).
+    pub max_import_bytes: usize,
+    /// Memory budget for the in-memory LRU `SolutionView` inspection cache, in bytes.
+    pub cache_mem_bytes: usize,
+    /// Per-user storage quota covering `.fpsol` archives plus `.fpckpt` checkpoints, in bytes (Q-6).
+    pub user_storage_bytes: u64,
+    /// Maximum time a warm-start `.fpckpt` checkpoint is kept idle before pruning.
+    pub checkpoint_ttl_secs: u64,
+    /// Global disk cap across all `.fpckpt` warm-start checkpoints, in bytes (LRU-pruned).
+    pub max_checkpoint_disk_bytes: u64,
+    /// Directory holding curated pre-solved `.fpsol` examples seeded on boot.
+    pub examples_dir: Option<PathBuf>,
     /// Extra origins allowed on unsafe methods besides the request's own host.
     pub allowed_origins: Vec<String>,
     /// Take the client address from the last `X-Forwarded-For` hop (behind Caddy).
@@ -117,6 +129,13 @@ impl Config {
             threads: parse_num(&var, "FELTPREP_THREADS", default_threads)?,
             max_iterations: parse_num(&var, "FELTPREP_MAX_ITERATIONS", 5000)?,
             max_body_bytes: parse_num(&var, "FELTPREP_MAX_BODY_BYTES", 1 << 20)?,
+            max_import_bytes: parse_num(&var, "FELTPREP_MAX_IMPORT_BYTES", 64 << 20)?,
+            cache_mem_bytes: parse_num::<usize>(&var, "FELTPREP_CACHE_MEM_MB", 512)?.saturating_mul(1 << 20),
+            user_storage_bytes: parse_num::<u64>(&var, "FELTPREP_USER_STORAGE_MB", 1024)?.saturating_mul(1 << 20),
+            checkpoint_ttl_secs: parse_num(&var, "FELTPREP_CHECKPOINT_TTL_SECS", 86_400)?,
+            max_checkpoint_disk_bytes: parse_num::<u64>(&var, "FELTPREP_MAX_CHECKPOINT_DISK_MB", 2048)?
+                .saturating_mul(1 << 20),
+            examples_dir: var("FELTPREP_EXAMPLES_DIR").map(PathBuf::from),
             allowed_origins: var("FELTPREP_ALLOWED_ORIGINS")
                 .map(|v| {
                     v.split(',').map(|o| o.trim().trim_end_matches('/').to_string()).filter(|o| !o.is_empty()).collect()
@@ -149,6 +168,15 @@ impl Config {
         if self.max_body_bytes < 1024 {
             return Err("FELTPREP_MAX_BODY_BYTES must be at least 1024".into());
         }
+        if self.max_import_bytes < 1024 {
+            return Err("FELTPREP_MAX_IMPORT_BYTES must be at least 1024".into());
+        }
+        if self.cache_mem_bytes == 0 {
+            return Err("FELTPREP_CACHE_MEM_MB must be at least 1".into());
+        }
+        if self.user_storage_bytes == 0 {
+            return Err("FELTPREP_USER_STORAGE_MB must be at least 1".into());
+        }
         if self.rate_limit_per_min == 0 || self.compute_rate_limit_per_min == 0 {
             return Err("rate limits must be at least 1 per minute".into());
         }
@@ -160,6 +188,42 @@ impl Config {
 
     pub fn memory_budget_mb(&self) -> u64 {
         self.max_solve_mem_bytes >> 20
+    }
+
+    pub fn cache_mem_mb(&self) -> usize {
+        self.cache_mem_bytes >> 20
+    }
+
+    pub fn user_storage_mb(&self) -> u64 {
+        self.user_storage_bytes >> 20
+    }
+
+    /// Resolves the directory containing bundled curated `.fpsol` examples.
+    ///
+    /// Checks `FELTPREP_EXAMPLES_DIR` first, then `./solutions/examples`, next to the
+    /// running binary (`<exe>/../solutions/examples`), and finally the workspace layout
+    /// at compile time (`<manifest>/../solutions/examples`).
+    pub fn resolved_examples_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.examples_dir {
+            return Some(dir.clone());
+        }
+        let cwd = PathBuf::from("solutions/examples");
+        if cwd.is_dir() {
+            return Some(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent().and_then(|p| p.parent()) {
+                let beside = parent.join("solutions/examples");
+                if beside.is_dir() {
+                    return Some(beside);
+                }
+            }
+        }
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../solutions/examples");
+        if workspace.is_dir() {
+            return Some(workspace);
+        }
+        None
     }
 }
 

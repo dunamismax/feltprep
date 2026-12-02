@@ -382,6 +382,9 @@ pub struct Limits {
     pub max_concurrent_solves: usize,
     pub max_queue_len: usize,
     pub retention: Duration,
+    pub user_storage_bytes: u64,
+    pub checkpoint_ttl_secs: u64,
+    pub max_checkpoint_disk_bytes: u64,
 }
 
 #[derive(Default)]
@@ -631,15 +634,51 @@ impl JobManager {
             .unwrap_or_else(|e| Err(format!("solver task panicked: {}", panic_message(e))));
 
         let (event, status, result, error) = match outcome {
-            Ok(Executed { cancelled: false, result: Some(r) }) => {
-                (JobEvent::Completed { result: r.clone() }, JobStatus::Completed, Some(r), None)
+            Ok(Executed { cancelled: false, result: Some(r), record: Some(rec) }) => {
+                match crate::store::register_solution(
+                    &self.0.db,
+                    &self.0.data_dir,
+                    rec,
+                    self.0.limits.user_storage_bytes,
+                    self.0.limits.checkpoint_ttl_secs,
+                    self.0.limits.max_checkpoint_disk_bytes,
+                )
+                .await
+                {
+                    Ok(_) => (JobEvent::Completed { result: r.clone() }, JobStatus::Completed, Some(r), None),
+                    Err(e) => {
+                        tracing::warn!(job = %job.id, error = %e, "could not register completed solution");
+                        (JobEvent::Failed { error: e.clone() }, JobStatus::Failed, None, Some(e))
+                    }
+                }
             }
-            Ok(Executed { cancelled: true, result }) => {
-                (JobEvent::Cancelled { result: result.clone() }, JobStatus::Cancelled, result, None)
+            Ok(Executed { cancelled: true, result: Some(r), record: Some(rec) }) => {
+                match crate::store::register_solution(
+                    &self.0.db,
+                    &self.0.data_dir,
+                    rec,
+                    self.0.limits.user_storage_bytes,
+                    self.0.limits.checkpoint_ttl_secs,
+                    self.0.limits.max_checkpoint_disk_bytes,
+                )
+                .await
+                {
+                    Ok(_) => (JobEvent::Cancelled { result: Some(r.clone()) }, JobStatus::Cancelled, Some(r), None),
+                    Err(e) => {
+                        tracing::warn!(job = %job.id, error = %e, "could not register cancelled snapshot");
+                        (JobEvent::Cancelled { result: None }, JobStatus::Cancelled, None, None)
+                    }
+                }
             }
-            Ok(Executed { cancelled: false, result: None }) => {
+            Ok(Executed { cancelled: true, result: None, .. }) => {
+                (JobEvent::Cancelled { result: None }, JobStatus::Cancelled, None, None)
+            }
+            Ok(Executed { cancelled: false, .. }) => {
                 let e = "solve finished without a result".to_string();
                 (JobEvent::Failed { error: e.clone() }, JobStatus::Failed, None, Some(e))
+            }
+            Ok(Executed { cancelled: true, .. }) => {
+                (JobEvent::Cancelled { result: None }, JobStatus::Cancelled, None, None)
             }
             Err(e) => {
                 tracing::warn!(job = %job.id, error = %e, "solve failed");
@@ -708,6 +747,20 @@ impl JobManager {
         });
     }
 
+    /// Enforces global checkpoint TTL and LRU disk cap. Never called in candidate mode.
+    pub async fn prune_checkpoints(&self) {
+        if let Err(e) = crate::store::prune_checkpoints_global(
+            &self.0.db,
+            &self.0.data_dir,
+            self.0.limits.checkpoint_ttl_secs,
+            self.0.limits.max_checkpoint_disk_bytes,
+        )
+        .await
+        {
+            tracing::warn!(error = %e.message, "periodic checkpoint prune failed");
+        }
+    }
+
     /// Stops accepting work, cancels everything, and waits (bounded) for running jobs
     /// to write their snapshots.
     pub async fn shutdown(&self, timeout: Duration) {
@@ -761,6 +814,7 @@ fn panic_message(e: tokio::task::JoinError) -> String {
 struct Executed {
     cancelled: bool,
     result: Option<ResultView>,
+    record: Option<crate::store::NewSolutionRecord>,
 }
 
 /// Runs the solve on the calling (Rayon pool) thread.
@@ -788,7 +842,7 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
         |p| job.send(JobEvent::Progress(p.into())),
     );
     if outcome.cancelled && outcome.last_progress.is_none() {
-        return Ok(Executed { cancelled: true, result: None });
+        return Ok(Executed { cancelled: true, result: None, record: None });
     }
 
     // `from_solver` re-measures exploitability on the final profile, so the stored
@@ -800,7 +854,40 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
     write_atomic(&data_dir.join("solutions"), &format!("{solution_id}.fpsol"), &fpsol)?;
     drop(fpsol);
     let ckpt = encode_solver_checkpoint(&solver)?;
+    let checkpoint_bytes = ckpt.len() as u64;
     write_atomic(&data_dir.join("checkpoints"), &format!("{solution_id}.fpckpt"), &ckpt)?;
+    drop(ckpt);
+
+    let board = engine::cards::cards_to_string(&cfg.board_cards()?);
+    let street = street_name(cfg.starting_street()?).to_string();
+    let is_resume = matches!(job.kind, JobKind::Resume { .. });
+    let parent_solution_id = match job.kind {
+        JobKind::Resume { parent } => Some(parent),
+        JobKind::Solve => None,
+    };
+
+    let record = crate::store::NewSolutionRecord {
+        id: solution_id,
+        user_id: job.owner,
+        title: crate::store::default_title(&street, &board, is_resume),
+        notes: String::new(),
+        tags: Vec::new(),
+        street,
+        board,
+        pot: cfg.starting_pot,
+        effective_stack: cfg.effective_stack,
+        payoff_unit: sol.meta.payoff_unit.clone(),
+        iterations: sol.meta.iterations,
+        exploitability_chips: sol.meta.exploitability_chips,
+        exploitability_pct: sol.meta.exploitability_pct_of_pot,
+        root_evs: sol.meta.root_evs.zero_sum,
+        node_count: sol.node_count,
+        has_locks: !cfg.locks.is_empty(),
+        storage_mode: job.storage,
+        file_bytes,
+        checkpoint_bytes,
+        parent_solution_id,
+    };
 
     let reached_target = (sol.meta.exploitability_pct_of_pot as f64) <= cfg.target_exploitability;
     Ok(Executed {
@@ -816,6 +903,7 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
             reached_target,
             file_bytes,
         }),
+        record: Some(record),
     })
 }
 

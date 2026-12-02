@@ -57,6 +57,32 @@ impl ApiError {
         e
     }
 
+    pub fn storage_quota_exceeded(used_bytes: u64, needed_bytes: u64, quota_bytes: u64) -> ApiError {
+        ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "storage_quota_exceeded",
+            format!(
+                "storage quota exceeded: using {} MiB of {} MiB, need {} MiB more; delete old solutions to free space",
+                used_bytes.div_ceil(1 << 20),
+                quota_bytes.div_ceil(1 << 20),
+                needed_bytes.div_ceil(1 << 20),
+            ),
+        )
+        .with_details(json!({
+            "used_bytes": used_bytes,
+            "needed_bytes": needed_bytes,
+            "quota_bytes": quota_bytes,
+        }))
+    }
+
+    pub fn featured_read_only() -> ApiError {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "featured_read_only",
+            "bundled featured examples cannot be modified or deleted",
+        )
+    }
+
     /// Logs the underlying error by type only (never connection strings or client
     /// data) and returns an opaque 500.
     pub fn internal(context: &str, err: impl std::fmt::Display) -> ApiError {

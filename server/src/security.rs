@@ -161,6 +161,7 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
     let compute = req.method() == Method::POST
         && (path == "/api/v1/preflight"
             || path == "/api/v1/solves"
+            || path == "/api/v1/solutions/import"
             || (path.starts_with("/api/v1/solutions/") && path.ends_with("/resume")));
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let Some(ip) = client_ip(req.headers(), peer, state.config().trust_proxy) else {

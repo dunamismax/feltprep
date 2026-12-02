@@ -1,10 +1,12 @@
 //! `feltprep-api`: FeltPrep's native Rust API server.
 //!
 //! Axum over Tokio for HTTP and SSE; every solve on a dedicated Rayon pool
-//! ([`jobs`]); PostgreSQL 18 for job and (from P1.3) solution metadata; `.fpsol`
-//! archives and warm-start checkpoints on disk. See `docs/api.md`.
+//! ([`jobs`]); PostgreSQL 18 for job and solution metadata ([`store`]); `.fpsol`
+//! archives, warm-start checkpoints, and a memory-bounded LRU [`cache`] of loaded
+//! `SolutionView` instances. See `docs/api.md`.
 
 pub mod auth;
+pub mod cache;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -13,6 +15,7 @@ pub mod jobs;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod store;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
@@ -25,7 +28,9 @@ use crate::state::AppState;
 /// middleware stack (headers → origin check → rate limit → handler).
 pub fn router(state: AppState) -> Router {
     let max_body = state.config().max_body_bytes;
-    Router::new()
+    let max_import = state.config().max_import_bytes;
+
+    let standard = Router::new()
         .route("/healthz", get(routes::health::healthz))
         .route("/api/v1/config", get(routes::meta::config))
         .route("/api/v1/preflight", post(routes::solves::preflight))
@@ -33,9 +38,26 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/solves/{id}", get(routes::solves::get))
         .route("/api/v1/solves/{id}/events", get(routes::solves::events))
         .route("/api/v1/solves/{id}/cancel", post(routes::solves::cancel))
+        .route("/api/v1/solutions", get(routes::solutions::list))
+        .route("/api/v1/solutions/featured", get(routes::solutions::featured))
+        .route(
+            "/api/v1/solutions/{id}",
+            get(routes::solutions::get).patch(routes::solutions::patch).delete(routes::solutions::delete),
+        )
         .route("/api/v1/solutions/{id}/resume", post(routes::solves::resume))
+        .route("/api/v1/solutions/{id}/export", get(routes::solutions::export))
+        .route("/api/v1/solutions/{id}/nodes/{node}", get(routes::solutions::node))
+        .route("/api/v1/solutions/{id}/nodes/{node}/analysis", get(routes::solutions::analysis))
+        .route("/api/v1/solutions/{id}/nodes/{node}/runouts", get(routes::solutions::runouts))
         .fallback(routes::static_files::serve)
-        .layer(DefaultBodyLimit::max(max_body))
+        .layer(DefaultBodyLimit::max(max_body));
+
+    let imports = Router::new()
+        .route("/api/v1/solutions/import", post(routes::solutions::import))
+        .layer(DefaultBodyLimit::max(max_import));
+
+    standard
+        .merge(imports)
         .layer(middleware::from_fn_with_state(state.clone(), security::rate_limit))
         .layer(middleware::from_fn_with_state(state.clone(), security::origin_guard))
         .layer(middleware::from_fn(security::security_headers))

@@ -19,6 +19,7 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
     let healthy = db_ok && schema == "ok";
     let cfg = state.config();
     let q = state.jobs().stats();
+    let c = state.cache().stats();
     let body = json!({
         "status": if healthy { "ok" } else { "degraded" },
         "revision": cfg.revision,
@@ -32,6 +33,9 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
         "queued_solves": q.queued_solves,
         "memory_budget_mb": cfg.memory_budget_mb(),
         "memory_reserved_mb": q.reserved_bytes.div_ceil(1 << 20),
+        "cache_entries": c.entries,
+        "cache_used_mb": c.used_bytes.div_ceil(1 << 20),
+        "cache_budget_mb": c.budget_bytes >> 20,
         "threads": cfg.threads,
         "uptime_seconds": state.uptime_secs(),
     });

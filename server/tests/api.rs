@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 struct TestApp {
     router: Router,
+    state: AppState,
     pool: PgPool,
     admin: PgPool,
     schema: String,
@@ -75,6 +76,9 @@ async fn spawn_app(mode: Mode, tweak: impl FnOnce(&mut Config)) -> Option<TestAp
             max_concurrent_solves: config.max_concurrent_solves,
             max_queue_len: config.max_queue_len,
             retention: Duration::from_secs(config.job_retention_secs),
+            user_storage_bytes: config.user_storage_bytes,
+            checkpoint_ttl_secs: config.checkpoint_ttl_secs,
+            max_checkpoint_disk_bytes: config.max_checkpoint_disk_bytes,
         },
         !config.candidate,
     )
@@ -82,7 +86,7 @@ async fn spawn_app(mode: Mode, tweak: impl FnOnce(&mut Config)) -> Option<TestAp
     jobs.prepare_dirs().unwrap();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let state = AppState::new(config, pool.clone(), jobs, rx);
-    Some(TestApp { router: router(state), pool, admin, schema, data, _shutdown: tx })
+    Some(TestApp { router: router(state.clone()), state, pool, admin, schema, data, _shutdown: tx })
 }
 
 struct Reply {
@@ -114,6 +118,55 @@ impl TestApp {
                 .unwrap(),
         )
         .await
+    }
+
+    async fn patch(&self, path: &str, body: Value) -> Reply {
+        self.send(
+            Request::patch(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:4326")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn delete(&self, path: &str) -> Reply {
+        self.send(Request::delete(path).header(header::HOST, "127.0.0.1:4326").body(Body::empty()).unwrap()).await
+    }
+
+    async fn get_bytes(&self, path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let resp = self.router.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+        (status, headers, bytes)
+    }
+
+    async fn post_bytes(&self, path: &str, content_type: &str, bytes: Vec<u8>) -> Reply {
+        self.send(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::HOST, "127.0.0.1:4326")
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn seed_featured(&self) -> usize {
+        let dir = self.state.config().resolved_examples_dir().expect("bundled solutions/examples dir");
+        feltprep_server::store::seed_featured_examples(&self.pool, self.data.path(), &dir).await.unwrap()
+    }
+
+    async fn solve_and_wait(&self, cfg: Value, report_every: u64) -> String {
+        let r = self.post("/api/v1/solves", json!({ "config": cfg, "report_every": report_every })).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+        let id = r.body["id"].as_str().unwrap();
+        let events = self.sse(&format!("/api/v1/solves/{id}/events"), |_, _| false).await;
+        let (name, last) = events.last().unwrap();
+        assert_eq!(name, "completed", "{events:?}");
+        last["result"]["solution_id"].as_str().unwrap().to_string()
     }
 
     /// Reads SSE events until a terminal one (or `stop_after` returns true), bounded
@@ -610,5 +663,352 @@ async fn static_dir_serves_the_bundle_with_spa_fallback() {
     let api = app.get("/api/v1/unknown").await;
     assert_eq!(api.status, StatusCode::NOT_FOUND);
     assert_eq!(api.body["error"]["code"], "not_found");
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn featured_example_seeds_idempotently_and_is_inspectable_without_auth_in_hosted_mode() {
+    let Some(app) = spawn_app(Mode::Hosted, |_| {}).await else { return };
+    assert_eq!(app.seed_featured().await, 1);
+    assert_eq!(app.seed_featured().await, 1, "seeding twice must be idempotent");
+
+    // Seed a private solution row owned by another user to verify strict isolation.
+    let private_id = Uuid::new_v4();
+    let other_user = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO solutions (id, user_id, title, street, board, pot, effective_stack, payoff_unit, \
+         iterations, exploitability_pct, storage_mode, file_bytes, is_featured) \
+         VALUES ($1, $2, 'Secret Spot', 'river', 'As Kd 2c 7h 3s', 10.0, 20.0, 'chips', 50, 0.2, 'f32', 1024, false)",
+    )
+    .bind(private_id)
+    .bind(other_user)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+
+    // Unauthenticated hosted caller can inspect featured examples freely (D-5).
+    let feat = app.get("/api/v1/solutions/featured").await;
+    assert_eq!(feat.status, StatusCode::OK, "{}", feat.body);
+    assert_eq!(feat.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(feat.body["default"]["slug"], "turn-srp-qjh2h8c");
+    assert_eq!(feat.body["default"]["is_featured"], true);
+    assert!(
+        feat.body["default"]["exploitability_pct"].as_f64().unwrap() <= 0.15,
+        "curated turn spot must be solved to <= 0.15% pot"
+    );
+    let fid = feat.body["default"]["id"].as_str().unwrap().to_string();
+
+    // Listing in hosted mode while signed out shows ONLY featured examples, never private rows.
+    let list = app.get("/api/v1/solutions").await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["total"], 1);
+    assert_eq!(list.body["items"][0]["id"], fid);
+
+    // Private solution IDs return 404 (never leaking existence).
+    assert_eq!(app.get(&format!("/api/v1/solutions/{private_id}")).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get(&format!("/api/v1/solutions/{private_id}/nodes/0")).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get(&format!("/api/v1/solutions/{private_id}/export")).await.status, StatusCode::NOT_FOUND);
+
+    // Mutations and imports remain blocked 401 in hosted mode without a session.
+    assert_eq!(
+        app.patch(&format!("/api/v1/solutions/{fid}"), json!({ "title": "x" })).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(app.delete(&format!("/api/v1/solutions/{fid}")).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.post_bytes("/api/v1/solutions/import", "application/octet-stream", vec![1, 2, 3]).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Cold detail load warms the LRU cache; slug and UUID both work.
+    let detail = app.get("/api/v1/solutions/turn-srp-qjh2h8c").await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["id"], fid);
+    assert_eq!(detail.body["meta"]["board"], "Qs Jh 2h 8c");
+    assert_eq!(detail.body["config"]["starting_pot"], 5.5);
+    assert_eq!(app.state.cache().stats().entries, 1);
+    assert_eq!(app.state.cache().stats().misses, 1);
+
+    // Warm inspection hits RAM in milliseconds.
+    let t_node = std::time::Instant::now();
+    let root = app.get(&format!("/api/v1/solutions/{fid}/nodes/0")).await;
+    let node_ms = t_node.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(root.status, StatusCode::OK, "{}", root.body);
+    assert_eq!(root.body["node"]["kind"], "decision");
+    assert_eq!(root.body["grid"].as_array().unwrap().len(), 169);
+    assert_eq!(root.body["range_action_freqs"].as_array().unwrap().len(), 2);
+
+    let t_analysis = std::time::Instant::now();
+    let analysis = app.get(&format!("/api/v1/solutions/{fid}/nodes/0/analysis")).await;
+    let analysis_ms = t_analysis.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(analysis.status, StatusCode::OK, "{}", analysis.body);
+    assert_eq!(analysis.body["grid"].as_array().unwrap().len(), 169);
+    assert!(!analysis.body["hand_categories"]["made"].as_array().unwrap().is_empty());
+    assert!(!analysis.body["combos"].as_array().unwrap().is_empty());
+
+    // Walk check -> check to reach the turn chance node and inspect its 52-card runout matrix.
+    let check_child = root.body["node"]["actions"][0]["child"].as_u64().unwrap();
+    let ip_node = app.get(&format!("/api/v1/solutions/{fid}/nodes/{check_child}")).await;
+    let chance_node = ip_node.body["node"]["actions"][0]["child"].as_u64().unwrap();
+
+    let t_runouts = std::time::Instant::now();
+    let runouts = app.get(&format!("/api/v1/solutions/{fid}/nodes/{chance_node}/runouts")).await;
+    let runouts_ms = t_runouts.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(runouts.status, StatusCode::OK, "{}", runouts.body);
+    assert_eq!(runouts.body["cards"].as_array().unwrap().len(), 52);
+    let live_cards = runouts.body["cards"].as_array().unwrap().iter().filter(|c| c["live"] == true).count();
+    assert_eq!(live_cards, 48);
+
+    // Runouts for a specific combo marks its two hole cards dead (46 live cards).
+    let combo_runouts =
+        app.get(&format!("/api/v1/solutions/{fid}/nodes/{chance_node}/runouts?player=0&combo=AhKh")).await;
+    assert_eq!(combo_runouts.status, StatusCode::OK, "{}", combo_runouts.body);
+    let live_combo = combo_runouts.body["cards"].as_array().unwrap().iter().filter(|c| c["live"] == true).count();
+    assert_eq!(live_combo, 46);
+    assert!(combo_runouts.body["cards"].as_array().unwrap().iter().any(|c| c["card"] == "Ah" && c["live"] == false));
+
+    // Non-chance node returns 422 invalid_node.
+    let bad_runout = app.get(&format!("/api/v1/solutions/{fid}/nodes/0/runouts")).await;
+    assert_eq!(bad_runout.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_runout.body["error"]["code"], "invalid_node");
+
+    // Out-of-range node returns 404.
+    assert_eq!(app.get(&format!("/api/v1/solutions/{fid}/nodes/999999")).await.status, StatusCode::NOT_FOUND);
+
+    // Every warm inspection hit RAM (0 additional misses).
+    let stats = app.state.cache().stats();
+    assert_eq!(stats.misses, 1);
+    assert!(stats.hits >= 5, "expected warm cache hits, got {stats:?}");
+    eprintln!(
+        "warm turn-srp-qjh2h8c inspection: node={node_ms:.2}ms analysis={analysis_ms:.2}ms runouts={runouts_ms:.2}ms"
+    );
+
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn library_crud_filtering_ev_weight_invariants_and_featured_read_only() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    assert_eq!(app.seed_featured().await, 1);
+
+    // Featured solutions cannot be mutated or deleted even in selfhost mode.
+    let fid = feltprep_server::store::FEATURED_TURN_SRP_ID;
+    let fp = app.patch(&format!("/api/v1/solutions/{fid}"), json!({ "title": "Nope" })).await;
+    assert_eq!(fp.status, StatusCode::FORBIDDEN);
+    assert_eq!(fp.body["error"]["code"], "featured_read_only");
+    let fd = app.delete(&format!("/api/v1/solutions/{fid}")).await;
+    assert_eq!(fd.status, StatusCode::FORBIDDEN);
+    assert_eq!(fd.body["error"]["code"], "featured_read_only");
+
+    // Solve an asymmetric-mass river spot (Ac5c, As5s, AcAd vs AcKd, AdKc) and verify registration.
+    let asym_cfg = json!({
+        "board": "2h 7d 9c Jd 3s",
+        "oop_range": "Ac5c,As5s,AcAd",
+        "ip_range": "AcKd,AdKc",
+        "effective_stack": 10.0,
+        "starting_pot": 10.0,
+        "raise_cap": 0,
+        "max_iterations": 40,
+        "target_exploitability": 0.0,
+        "sizings": {
+            "oop": { "river": { "bet": { "percents": [50.0], "allin": false } } },
+            "ip": { "river": { "bet": { "percents": [50.0], "allin": false } } }
+        }
+    });
+    let sid = app.solve_and_wait(asym_cfg, 20).await;
+
+    // PATCH title, notes, and tags; verify filtering by street, board, tag, and q.
+    let patched = app
+        .patch(
+            &format!("/api/v1/solutions/{sid}"),
+            json!({ "title": "Asymmetric River Check", "notes": "Tests card removal", "tags": ["River", "Blocker", "river"] }),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.body["title"], "Asymmetric River Check");
+    assert_eq!(patched.body["tags"], json!(["river", "blocker"]));
+    assert_eq!(patched.body["has_checkpoint"], true);
+
+    let filtered = app.get("/api/v1/solutions?street=river&board=9c&tag=blocker&q=removal").await;
+    assert_eq!(filtered.status, StatusCode::OK, "{}", filtered.body);
+    assert_eq!(filtered.body["total"], 1);
+    assert_eq!(filtered.body["items"][0]["id"], sid);
+
+    // Analysis must serialize zero-compatible-mass EV/equity/EQR as null (never 0.0) and
+    // average A5s strictly by combo_ev_weights.
+    let analysis = app.get(&format!("/api/v1/solutions/{sid}/nodes/0/analysis")).await;
+    assert_eq!(analysis.status, StatusCode::OK, "{}", analysis.body);
+    let combos = analysis.body["combos"].as_array().unwrap();
+    let aa = combos.iter().find(|c| c["cards"] == "AcAd" || c["cards"] == "AdAc").unwrap();
+    assert_eq!(aa["ev_weight"], 0.0);
+    assert!(aa["ev"].is_null(), "zero compatible mass EV must be null, got {}", aa["ev"]);
+    assert!(aa["equity"].is_null(), "zero compatible mass equity must be null");
+    assert!(aa["eqr"].is_null(), "zero compatible mass EQR must be null");
+
+    let c0 = combos.iter().find(|c| c["cards"] == "Ac5c" || c["cards"] == "5cAc").unwrap();
+    let c1 = combos.iter().find(|c| c["cards"] == "As5s" || c["cards"] == "5sAs").unwrap();
+    let w0 = c0["ev_weight"].as_f64().unwrap();
+    let w1 = c1["ev_weight"].as_f64().unwrap();
+    assert!((w0 - w1).abs() > 0.5);
+    let expected_a5s = (c0["ev"].as_f64().unwrap() * w0 + c1["ev"].as_f64().unwrap() * w1) / (w0 + w1);
+    let a5s_cell = analysis.body["grid"].as_array().unwrap().iter().find(|g| g["label"] == "A5s").unwrap();
+    assert!((a5s_cell["ev"].as_f64().unwrap() - expected_a5s).abs() < 1e-4);
+
+    // DELETE removes DB row, disk files, cache entry, and makes subsequent GET & resume 404.
+    let del = app.delete(&format!("/api/v1/solutions/{sid}")).await;
+    assert_eq!(del.status, StatusCode::NO_CONTENT);
+    assert!(!app.data.path().join("solutions").join(format!("{sid}.fpsol")).exists());
+    assert!(!app.data.path().join("checkpoints").join(format!("{sid}.fpckpt")).exists());
+    assert_eq!(app.get(&format!("/api/v1/solutions/{sid}")).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.post(&format!("/api/v1/solutions/{sid}/resume"), json!({})).await.status, StatusCode::NOT_FOUND);
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn export_and_import_round_trip_fpsol_and_cli_json_with_guards() {
+    let Some(app) = spawn_app(Mode::Selfhost, |c| c.max_import_bytes = 512 * 1024).await else { return };
+    let sid = app.solve_and_wait(river_cfg(30), 15).await;
+    let orig_node = app.get(&format!("/api/v1/solutions/{sid}/nodes/0")).await;
+    assert_eq!(orig_node.status, StatusCode::OK);
+
+    // Export as `.fpsol` and `.json`.
+    let (st_fp, h_fp, fpsol_bytes) = app.get_bytes(&format!("/api/v1/solutions/{sid}/export?format=fpsol")).await;
+    assert_eq!(st_fp, StatusCode::OK);
+    assert_eq!(h_fp[header::CONTENT_TYPE], "application/octet-stream");
+    assert!(h_fp[header::CONTENT_DISPOSITION].to_str().unwrap().contains(".fpsol"));
+
+    let (st_js, h_js, json_bytes) = app.get_bytes(&format!("/api/v1/solutions/{sid}/export?format=json")).await;
+    assert_eq!(st_js, StatusCode::OK);
+    assert_eq!(h_js[header::CONTENT_TYPE], "application/json");
+    assert!(h_js[header::CONTENT_DISPOSITION].to_str().unwrap().contains(".json"));
+
+    // Exported JSON parses cleanly with `solver` CLI's Solution::from_reader.
+    let cli_sol = Solution::from_reader(json_bytes.as_slice()).expect("CLI-compatible JSON v1/v2/v3");
+    assert_eq!(cli_sol.meta.iterations, 30);
+
+    // Import JSON back -> 201 Created and identical root strategy.
+    let imp_json = app
+        .post_bytes(
+            "/api/v1/solutions/import?title=From%20CLI&tags=cli,imported",
+            "application/json",
+            json_bytes.clone(),
+        )
+        .await;
+    assert_eq!(imp_json.status, StatusCode::CREATED, "{}", imp_json.body);
+    let imp_json_id = imp_json.body["id"].as_str().unwrap();
+    assert_eq!(imp_json.body["title"], "From CLI");
+    assert_eq!(imp_json.body["tags"], json!(["cli", "imported"]));
+    assert_eq!(imp_json.body["has_checkpoint"], false);
+    let imp_node = app.get(&format!("/api/v1/solutions/{imp_json_id}/nodes/0")).await;
+    assert_eq!(imp_node.body["strategy"], orig_node.body["strategy"]);
+
+    // Import `.fpsol` back -> 201 Created.
+    let imp_fp = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", fpsol_bytes.clone()).await;
+    assert_eq!(imp_fp.status, StatusCode::CREATED, "{}", imp_fp.body);
+
+    // Corrupted `.fpsol` (flipped checksum byte) -> 422 invalid_config.
+    let mut bad_fp = fpsol_bytes;
+    *bad_fp.last_mut().unwrap() ^= 0x01;
+    let corrupt = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", bad_fp).await;
+    assert_eq!(corrupt.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(corrupt.body["error"]["code"], "invalid_config");
+
+    // Structure-guard failure on tampered JSON -> 422 invalid_config.
+    let mut bad_json: Value = serde_json::from_slice(&json_bytes).unwrap();
+    bad_json["node_count"] = json!(99999);
+    let tampered =
+        app.post_bytes("/api/v1/solutions/import", "application/json", serde_json::to_vec(&bad_json).unwrap()).await;
+    assert_eq!(tampered.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(tampered.body["error"]["code"], "invalid_config");
+
+    // Oversized upload -> 413 payload_too_large in JSON error shape.
+    let too_big = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", vec![0u8; 600 * 1024]).await;
+    assert_eq!(too_big.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(too_big.body["error"]["code"], "payload_too_large");
+
+    // Invalid export format -> 422.
+    assert_eq!(
+        app.get(&format!("/api/v1/solutions/{sid}/export?format=xml")).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    app.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checkpoint_pruning_storage_quotas_and_lru_cache_eviction_are_enforced() {
+    // 1. Global checkpoint LRU pruning: cap checkpoints at 2 KiB (~2 river checkpoints) so
+    //    solving 4 spots prunes the oldest checkpoints; Solve Deeper then returns 409.
+    let Some(app) = spawn_app(Mode::Selfhost, |c| {
+        c.max_checkpoint_disk_bytes = 2048;
+        c.cache_mem_bytes = 40 * 1024;
+    })
+    .await
+    else {
+        return;
+    };
+    let s1 = app.solve_and_wait(river_cfg(20), 10).await;
+    let d1 = app.get(&format!("/api/v1/solutions/{s1}")).await;
+    let ckpt1 = d1.body["checkpoint_bytes"].as_u64().unwrap();
+    assert!(ckpt1 > 0, "first solve keeps its checkpoint within cap");
+
+    // Solve enough spots to exceed the 2 KiB global checkpoint cap so LRU pruning kicks in.
+    let mut ids = vec![s1.clone()];
+    let need = (2048 / ckpt1.max(1)).clamp(2, 10) + 1;
+    for _ in 0..need {
+        ids.push(app.solve_and_wait(river_cfg(20), 10).await);
+    }
+
+    // Oldest checkpoint was pruned LRU-style while its `.fpsol` stays intact and inspectable.
+    let d1_after = app.get(&format!("/api/v1/solutions/{s1}")).await;
+    assert_eq!(d1_after.status, StatusCode::OK);
+    assert_eq!(
+        d1_after.body["has_checkpoint"], false,
+        "oldest checkpoint (size {ckpt1} B, {need} extra solves) must be pruned under 2 KiB cap"
+    );
+    assert!(!app.data.path().join("checkpoints").join(format!("{s1}.fpckpt")).exists());
+    let resume_gone = app.post(&format!("/api/v1/solutions/{s1}/resume"), json!({})).await;
+    assert_eq!(resume_gone.status, StatusCode::CONFLICT, "{}", resume_gone.body);
+    assert_eq!(resume_gone.body["error"]["code"], "checkpoint_unavailable");
+
+    // TTL pruning: backdate the newest solution's checkpoint timestamp and prune.
+    let newest = ids.last().unwrap();
+    sqlx::query("UPDATE solutions SET checkpoint_accessed_at = now() - interval '2 days' WHERE id = $1::uuid")
+        .bind(newest)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let freed = feltprep_server::store::prune_checkpoints_global(&app.pool, app.data.path(), 3600, 2048).await.unwrap();
+    assert!(freed >= ckpt1, "TTL pass must prune expired checkpoint");
+    let resume_ttl = app.post(&format!("/api/v1/solutions/{newest}/resume"), json!({})).await;
+    assert_eq!(resume_ttl.status, StatusCode::CONFLICT);
+    assert_eq!(resume_ttl.body["error"]["code"], "checkpoint_unavailable");
+
+    // Inspect all solutions through the tight 40 KiB LRU cache -> evictions must occur and stay within budget.
+    for id in &ids {
+        let r = app.get(&format!("/api/v1/solutions/{id}/nodes/0")).await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    let cstats = app.state.cache().stats();
+    assert!(cstats.used_bytes <= cstats.budget_bytes, "cache stayed within budget: {cstats:?}");
+    assert!(cstats.evictions >= 1, "tight LRU cache evicted cold solutions: {cstats:?}");
+    app.cleanup().await;
+
+    // 2. Per-user storage quota enforcement (`507 storage_quota_exceeded`).
+    let Some(app) = spawn_app(Mode::Selfhost, |c| c.user_storage_bytes = 3 * 1024).await else { return };
+    let first = app.solve_and_wait(river_cfg(20), 10).await;
+    let (_, _, fpsol_bytes) = app.get_bytes(&format!("/api/v1/solutions/{first}/export?format=fpsol")).await;
+    // Keep importing until the 3 KiB quota is exceeded.
+    let mut hit_quota = false;
+    for _ in 0..10 {
+        let r = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", fpsol_bytes.clone()).await;
+        if r.status == StatusCode::INSUFFICIENT_STORAGE {
+            assert_eq!(r.body["error"]["code"], "storage_quota_exceeded");
+            assert_eq!(r.body["error"]["quota_bytes"], 3 * 1024);
+            hit_quota = true;
+            break;
+        }
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    }
+    assert!(hit_quota, "expected storage_quota_exceeded once 3 KiB cap was reached");
     app.cleanup().await;
 }
