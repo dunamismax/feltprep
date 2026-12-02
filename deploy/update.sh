@@ -197,9 +197,9 @@ activate)
         -e "s|^SyslogIdentifier=.*|SyslogIdentifier=$candidate_unit|" \
         -e "s|^Restart=.*|Restart=no|" \
         "$release/deploy/$UNIT.service" > "$candidate_file"
-    if ! (grep -q "FELTPREP_BIND=127.0.0.1:$candidate_port" "$candidate_file" &&
-        grep -q 'FELTPREP_CANDIDATE=1' "$candidate_file" &&
-        ! grep -q "/srv/$SITE/current\|127.0.0.1:$PORT\b" "$candidate_file"); then
+    if ! (grep -q "^Environment=FELTPREP_BIND=127.0.0.1:$candidate_port$" "$candidate_file" &&
+        grep -q '^Environment=FELTPREP_CANDIDATE=1$' "$candidate_file" &&
+        ! grep -v '^[[:space:]]*#' "$candidate_file" | grep -q "/srv/$SITE/current\|127.0.0.1:$PORT\b"); then
         die "could not generate candidate unit from $release/deploy/$UNIT.service"
     fi
     systemctl daemon-reload
