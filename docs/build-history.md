@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.5`)
+
+**2026-12-02 · Completed `P3.5` Practice / Trainer Drill Mode (`GET /api/v1/solutions/{id}/drill`, `/train` Svelte 5 Studio, and Workbench `?combo=` deep-links).**
+- **Engine & API (`engine/src/query.rs`, `server/src/routes/solutions.rs`, `server/src/lib.rs`, `docs/api.md`):** Added `GET /api/v1/solutions/{id}/drill` (`Cache-Control: no-store`, supporting `hero`, `street`, `node`, `close_only`, `combo`, `exclude`, `seed`; publicly readable on featured examples and `404` across private accounts), tightened `drill_tree_walk` to require `n_actions >= 2` so forced single-action nodes are never dealt, and added full PostgreSQL + hosted isolation integration tests (`server/tests/api.rs`).
+- **Practice Trainer Studio & Deep-Links (`web/src/routes/train/+page.svelte`, `web/src/lib/solver/trainer.ts`, `+page.svelte`, `library/+page.svelte`, `+layout.svelte`, `kit.css`):** Built `/train` with spot switcher, Whole Tree vs Specific Node picker (`ActionBreadcrumb` + chance-card selector), Hero/Street/Close-only/Pinned-combo filters, 4-color felt with `1`–`9` & `Space` hotkeys, instant EV-loss grade tiers (`Best`/`Good`/`Inaccuracy`/`Mistake`/`Blunder`) with full action breakdown table & blocker/equity/EQR context, live scoreboard + SVG grade bar + reviewed history, and 1-click **"Open in Workbench ↗"** (`?sol=&node=&hand=&combo=&player=`) pre-selecting the exact suit combo in Workbench.
+- **Verification & Live Deploy:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 230/230 Rust workspace release tests with PostgreSQL 18, 41/41 Vitest (`trainer.spec.ts` + full suite), strict CSP static build (0 svelte-check errors), and 41/41 Playwright Chromium desktop+phone E2E tests (`e2e/trainer.e2e.ts` + full suite, zero axe WCAG 2.2 AA violations). Deployed `9f8f1c2` live to `https://feltprep.com` (`deploy/smoke.sh` ok, `feltprep-api.service` `9M` RSS, `15/15` 5-browser `pnpm e2e:live` green including `/train`, `/drill` `200`, sibling sites `200`), 5-browser CI green (`47003663971`), and archived `P3.5` + Phase 3. Next: **`P4.1` · Canonical flop subsets and crash-resumable Aggregate Report Runner**.
+
 ### Phase 4 closed & archived from BUILD.md on 2026-12-02 (`P4.2` + Phase 4 exit criteria)
 
 ## Phase 4 · Aggregate flop reports and multi-flop studies

@@ -12,6 +12,7 @@ __pycache__/
 # Rust build artifacts (root workspace and independent reference builds)
 /target/
 /reference/gtopen/target/
+/tools/crosscheck/target/
 
 # Scratch solves, profiles, benchmarks, and temporary captures
 /artifacts/

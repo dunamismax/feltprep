@@ -351,11 +351,29 @@ impl Array {
     fn scale_all(&mut self, f: f32) {
         match self {
             Array::F32(v) => {
+                #[cfg(feature = "parallel")]
+                if v.len() >= 65_536 {
+                    v.par_chunks_mut(65_536).for_each(|chunk| {
+                        for x in chunk {
+                            *x *= f;
+                        }
+                    });
+                    return;
+                }
                 for x in v.iter_mut() {
                     *x *= f;
                 }
             }
             Array::I16 { scales, .. } => {
+                #[cfg(feature = "parallel")]
+                if scales.len() >= 65_536 {
+                    scales.par_chunks_mut(65_536).for_each(|chunk| {
+                        for s in chunk {
+                            *s *= f;
+                        }
+                    });
+                    return;
+                }
                 for s in scales.iter_mut() {
                     *s *= f;
                 }
@@ -502,25 +520,98 @@ impl Store {
 
 /// Fills `out` (action-major, `n_act * n_combo`) with regret matching over `regrets`:
 /// `sigma(a) ∝ max(R(a), 0)`, uniform when no action has positive regret.
+///
+/// Specialized for 2, 3, and 4 actions with contiguous per-action slices so LLVM
+/// auto-vectorizes across combos while preserving bit-identical arithmetic.
 pub(crate) fn regret_matching(regrets: &[f32], n_act: usize, n_combo: usize, out: &mut [f32]) {
     let uniform = 1.0 / n_act as f32;
-    for i in 0..n_combo {
-        let mut sum = 0.0f32;
-        for a in 0..n_act {
-            let r = regrets[a * n_combo + i];
-            if r > 0.0 {
-                sum += r;
+    match n_act {
+        2 => {
+            let (r0, r1) = regrets[..2 * n_combo].split_at(n_combo);
+            let (o0, o1) = out[..2 * n_combo].split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = if r0[i] > 0.0 { r0[i] } else { 0.0 };
+                let p1 = if r1[i] > 0.0 { r1[i] } else { 0.0 };
+                let sum = p0 + p1;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                }
             }
         }
-        if sum > 0.0 {
-            let inv = 1.0 / sum;
-            for a in 0..n_act {
-                let r = regrets[a * n_combo + i];
-                out[a * n_combo + i] = if r > 0.0 { r * inv } else { 0.0 };
+        3 => {
+            let (r0, rest) = regrets[..3 * n_combo].split_at(n_combo);
+            let (r1, r2) = rest.split_at(n_combo);
+            let (o0, rest) = out[..3 * n_combo].split_at_mut(n_combo);
+            let (o1, o2) = rest.split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = if r0[i] > 0.0 { r0[i] } else { 0.0 };
+                let p1 = if r1[i] > 0.0 { r1[i] } else { 0.0 };
+                let p2 = if r2[i] > 0.0 { r2[i] } else { 0.0 };
+                let sum = (p0 + p1) + p2;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                    o2[i] = p2 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                    o2[i] = uniform;
+                }
             }
-        } else {
-            for a in 0..n_act {
-                out[a * n_combo + i] = uniform;
+        }
+        4 => {
+            let (r0, rest) = regrets[..4 * n_combo].split_at(n_combo);
+            let (r1, rest) = rest.split_at(n_combo);
+            let (r2, r3) = rest.split_at(n_combo);
+            let (o0, rest) = out[..4 * n_combo].split_at_mut(n_combo);
+            let (o1, rest) = rest.split_at_mut(n_combo);
+            let (o2, o3) = rest.split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = if r0[i] > 0.0 { r0[i] } else { 0.0 };
+                let p1 = if r1[i] > 0.0 { r1[i] } else { 0.0 };
+                let p2 = if r2[i] > 0.0 { r2[i] } else { 0.0 };
+                let p3 = if r3[i] > 0.0 { r3[i] } else { 0.0 };
+                let sum = ((p0 + p1) + p2) + p3;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                    o2[i] = p2 * inv;
+                    o3[i] = p3 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                    o2[i] = uniform;
+                    o3[i] = uniform;
+                }
+            }
+        }
+        _ => {
+            for i in 0..n_combo {
+                let mut sum = 0.0f32;
+                for a in 0..n_act {
+                    let r = regrets[a * n_combo + i];
+                    if r > 0.0 {
+                        sum += r;
+                    }
+                }
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    for a in 0..n_act {
+                        let r = regrets[a * n_combo + i];
+                        out[a * n_combo + i] = if r > 0.0 { r * inv } else { 0.0 };
+                    }
+                } else {
+                    for a in 0..n_act {
+                        out[a * n_combo + i] = uniform;
+                    }
+                }
             }
         }
     }
@@ -568,11 +659,19 @@ struct Slots {
 #[inline]
 fn node_value(buf: &mut [f32], s: Slots, hn: usize, n_act: usize) {
     let Slots { sig, evs, out, .. } = s;
-    buf[out..out + hn].fill(0.0);
+    let size = n_act * hn;
+    debug_assert!(out + hn <= sig && sig + size <= evs);
+    let (lo, hi) = buf.split_at_mut(sig);
+    let out_dst = &mut lo[out..out + hn];
+    let (sig_part, evs_part) = hi.split_at(evs - sig);
+    let sig_src = &sig_part[..size];
+    let evs_src = &evs_part[..size];
+    out_dst.fill(0.0);
     for a in 0..n_act {
-        for i in 0..hn {
-            let v = buf[sig + a * hn + i] * buf[evs + a * hn + i];
-            buf[out + i] += v;
+        let s_a = &sig_src[a * hn..(a + 1) * hn];
+        let e_a = &evs_src[a * hn..(a + 1) * hn];
+        for ((dst, &sv), &ev) in out_dst.iter_mut().zip(s_a).zip(e_a) {
+            *dst += sv * ev;
         }
     }
 }
@@ -587,15 +686,28 @@ fn node_value(buf: &mut [f32], s: Slots, hn: usize, n_act: usize) {
 fn accumulate(regrets: &mut [f32], strat: &mut [f32], buf: &mut [f32], s: Slots, hn: usize, n_act: usize, floor: bool) {
     let Slots { sig, evs, out, h_off } = s;
     node_value(buf, s, hn, n_act);
+    let out_s = &buf[out..out + hn];
+    let h_s = &buf[h_off..h_off + hn];
     for a in 0..n_act {
-        for i in 0..hn {
-            let regret = buf[evs + a * hn + i] - buf[out + i];
-            let slot = &mut regrets[a * hn + i];
-            *slot += regret;
-            if floor && *slot < 0.0 {
-                *slot = 0.0;
+        let ev_a = &buf[evs + a * hn..evs + (a + 1) * hn];
+        let sig_a = &buf[sig + a * hn..sig + (a + 1) * hn];
+        let reg_a = &mut regrets[a * hn..(a + 1) * hn];
+        let st_a = &mut strat[a * hn..(a + 1) * hn];
+        if floor {
+            for ((((r, st), &ev), &ov), (&hv, &sv)) in
+                reg_a.iter_mut().zip(st_a.iter_mut()).zip(ev_a).zip(out_s).zip(h_s.iter().zip(sig_a))
+            {
+                let nr = *r + (ev - ov);
+                *r = if nr < 0.0 { 0.0 } else { nr };
+                *st += hv * sv;
             }
-            strat[a * hn + i] += buf[h_off + i] * buf[sig + a * hn + i];
+        } else {
+            for ((((r, st), &ev), &ov), (&hv, &sv)) in
+                reg_a.iter_mut().zip(st_a.iter_mut()).zip(ev_a).zip(out_s).zip(h_s.iter().zip(sig_a))
+            {
+                *r += ev - ov;
+                *st += hv * sv;
+            }
         }
     }
 }
@@ -783,8 +895,17 @@ impl<G: Game> Solver<G> {
 
         // Regrets take different factors either side of zero, so they need the values.
         if let Array::F32(r) = &mut self.regrets {
-            for r in r.iter_mut() {
-                *r *= if *r > 0.0 { pos } else { neg };
+            #[cfg(feature = "parallel")]
+            if r.len() >= 65_536 {
+                r.par_chunks_mut(65_536).for_each(|chunk| {
+                    for x in chunk {
+                        *x *= if *x > 0.0 { pos } else { neg };
+                    }
+                });
+                return;
+            }
+            for x in r.iter_mut() {
+                *x *= if *x > 0.0 { pos } else { neg };
             }
             return;
         }
@@ -989,19 +1110,83 @@ impl<G: Game> Solver<G> {
         // compressed) and normalize it in place.
         self.strat_sum.decode_into(node, off, &mut out[..num_actions * n_combo]);
         let uniform = 1.0 / num_actions as f32;
-        for i in 0..n_combo {
-            let mut total = 0.0f32;
-            for a in 0..num_actions {
-                total += out[a * n_combo + i].max(0.0);
-            }
-            if total > 0.0 {
-                let inv = 1.0 / total;
-                for a in 0..num_actions {
-                    out[a * n_combo + i] = out[a * n_combo + i].max(0.0) * inv;
+        match num_actions {
+            2 => {
+                let (o0, o1) = out[..2 * n_combo].split_at_mut(n_combo);
+                for i in 0..n_combo {
+                    let p0 = o0[i].max(0.0);
+                    let p1 = o1[i].max(0.0);
+                    let total = p0 + p1;
+                    if total > 0.0 {
+                        let inv = 1.0 / total;
+                        o0[i] = p0 * inv;
+                        o1[i] = p1 * inv;
+                    } else {
+                        o0[i] = uniform;
+                        o1[i] = uniform;
+                    }
                 }
-            } else {
-                for a in 0..num_actions {
-                    out[a * n_combo + i] = uniform;
+            }
+            3 => {
+                let (o0, rest) = out[..3 * n_combo].split_at_mut(n_combo);
+                let (o1, o2) = rest.split_at_mut(n_combo);
+                for i in 0..n_combo {
+                    let p0 = o0[i].max(0.0);
+                    let p1 = o1[i].max(0.0);
+                    let p2 = o2[i].max(0.0);
+                    let total = (p0 + p1) + p2;
+                    if total > 0.0 {
+                        let inv = 1.0 / total;
+                        o0[i] = p0 * inv;
+                        o1[i] = p1 * inv;
+                        o2[i] = p2 * inv;
+                    } else {
+                        o0[i] = uniform;
+                        o1[i] = uniform;
+                        o2[i] = uniform;
+                    }
+                }
+            }
+            4 => {
+                let (o0, rest) = out[..4 * n_combo].split_at_mut(n_combo);
+                let (o1, rest) = rest.split_at_mut(n_combo);
+                let (o2, o3) = rest.split_at_mut(n_combo);
+                for i in 0..n_combo {
+                    let p0 = o0[i].max(0.0);
+                    let p1 = o1[i].max(0.0);
+                    let p2 = o2[i].max(0.0);
+                    let p3 = o3[i].max(0.0);
+                    let total = ((p0 + p1) + p2) + p3;
+                    if total > 0.0 {
+                        let inv = 1.0 / total;
+                        o0[i] = p0 * inv;
+                        o1[i] = p1 * inv;
+                        o2[i] = p2 * inv;
+                        o3[i] = p3 * inv;
+                    } else {
+                        o0[i] = uniform;
+                        o1[i] = uniform;
+                        o2[i] = uniform;
+                        o3[i] = uniform;
+                    }
+                }
+            }
+            _ => {
+                for i in 0..n_combo {
+                    let mut total = 0.0f32;
+                    for a in 0..num_actions {
+                        total += out[a * n_combo + i].max(0.0);
+                    }
+                    if total > 0.0 {
+                        let inv = 1.0 / total;
+                        for a in 0..num_actions {
+                            out[a * n_combo + i] = out[a * n_combo + i].max(0.0) * inv;
+                        }
+                    } else {
+                        for a in 0..num_actions {
+                            out[a * n_combo + i] = uniform;
+                        }
+                    }
                 }
             }
         }
@@ -1011,7 +1196,9 @@ impl<G: Game> Solver<G> {
     pub fn average(&self) -> AverageStrategy<'_, G> {
         AverageStrategy { solver: self }
     }
+}
 
+impl<G: Game + Sync> Solver<G> {
     /// Exploitability of the current average strategy.
     pub fn exploitability(&self) -> ExploitReport {
         br::exploitability(&self.game, &self.average())
@@ -1029,7 +1216,7 @@ pub struct AverageStrategy<'a, G: Game> {
     solver: &'a Solver<G>,
 }
 
-impl<G: Game> StrategyProfile for AverageStrategy<'_, G> {
+impl<G: Game + Sync> StrategyProfile for AverageStrategy<'_, G> {
     fn strategy_into(&self, node: u32, out: &mut [f32]) {
         self.solver.average_strategy_into(node, out);
     }
@@ -1197,8 +1384,14 @@ impl<G: Game + Sync> Cfr<'_, G> {
                 for a in 0..num_actions {
                     let save = self.scratch.top;
                     let ch = self.scratch.alloc(hn);
-                    for i in 0..hn {
-                        self.scratch.buf[ch + i] = self.scratch.buf[h_off + i] * self.scratch.buf[sig + a * hn + i];
+                    {
+                        let (lo, hi) = self.scratch.buf.split_at_mut(ch);
+                        let h_src = &lo[h_off..h_off + hn];
+                        let s_a = &lo[sig + a * hn..sig + (a + 1) * hn];
+                        let ch_dst = &mut hi[..hn];
+                        for ((dst, &hv), &sv) in ch_dst.iter_mut().zip(h_src).zip(s_a) {
+                            *dst = hv * sv;
+                        }
                     }
                     self.walk(g.child(node, a), hero, ch, hn, o_off, on, evs + a * hn);
                     self.scratch.top = save;
@@ -1289,12 +1482,23 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     let save = self.scratch.top;
                     let co = self.scratch.alloc(on);
                     let tmp = self.scratch.alloc(hn);
-                    for i in 0..on {
-                        self.scratch.buf[co + i] = self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
+                    {
+                        let (lo, hi) = self.scratch.buf.split_at_mut(co);
+                        let o_src = &lo[o_off..o_off + on];
+                        let s_a = &lo[sig + a * on..sig + (a + 1) * on];
+                        let co_dst = &mut hi[..on];
+                        for ((dst, &ov), &sv) in co_dst.iter_mut().zip(o_src).zip(s_a) {
+                            *dst = ov * sv;
+                        }
                     }
                     self.walk(g.child(node, a), hero, h_off, hn, co, on, tmp);
-                    for i in 0..hn {
-                        self.scratch.buf[out + i] += self.scratch.buf[tmp + i];
+                    {
+                        let (lo, hi) = self.scratch.buf.split_at_mut(tmp);
+                        let out_dst = &mut lo[out..out + hn];
+                        let tmp_src = &hi[..hn];
+                        for (dst, &v) in out_dst.iter_mut().zip(tmp_src) {
+                            *dst += v;
+                        }
                     }
                     self.scratch.top = save;
                 }

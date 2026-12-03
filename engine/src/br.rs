@@ -72,11 +72,16 @@
 //! lock is generally very exploitable without it, and that gap is the cost of the lock,
 //! not a convergence failure.
 
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+#[cfg(feature = "parallel")]
+use crate::cfr::PAR_MIN_OUTCOMES;
 use crate::cfr::{read_write, Scratch};
 use crate::game::{Game, NodeInfo};
 
 /// Read access to one fixed strategy profile — typically a solver's average strategy.
-pub trait StrategyProfile {
+pub trait StrategyProfile: Sync {
     /// Writes the acting player's action probabilities at decision node `node` into
     /// `out`, action-major (`out[a * combo_count + i]`), length
     /// `num_actions * combo_count(node, acting_player)`. Each combo's entries must sum
@@ -87,7 +92,7 @@ pub trait StrategyProfile {
 /// A uniform-random profile, useful as a sanity baseline.
 pub struct UniformProfile<'a, G: Game>(pub &'a G);
 
-impl<G: Game> StrategyProfile for UniformProfile<'_, G> {
+impl<G: Game + Sync> StrategyProfile for UniformProfile<'_, G> {
     fn strategy_into(&self, node: u32, out: &mut [f32]) {
         let NodeInfo::Decision { num_actions, .. } = self.0.node(node) else {
             panic!("strategy_into on a non-decision node {node}");
@@ -113,7 +118,7 @@ pub struct ExploitReport {
 }
 
 /// Value to `hero` of best-responding to `profile`, in chips per hand.
-pub fn best_response_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P) -> f32 {
+pub fn best_response_value<G: Game + Sync, P: StrategyProfile>(game: &G, hero: u8, profile: &P) -> f32 {
     root_value(game, hero, profile, true)
 }
 
@@ -123,7 +128,7 @@ pub fn best_response_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, prof
 ///
 /// Locked `hero` nodes keep their frozen distribution and are not overwritten in the
 /// returned policy map.
-pub fn best_response_policy<G: Game, P: StrategyProfile>(
+pub fn best_response_policy<G: Game + Sync, P: StrategyProfile>(
     game: &G,
     hero: u8,
     profile: &P,
@@ -135,7 +140,7 @@ pub fn best_response_policy<G: Game, P: StrategyProfile>(
     let opp_reach = game.root_weights(1 - hero);
     let on = opp_reach.len();
 
-    let mut br = Br { game, profile, scratch: Scratch::new(), maximize: true, record: Some(&mut policy) };
+    let mut br = Br { game, profile, scratch: Scratch::new(), maximize: true, record: Some(&mut policy), fork: true };
     let o_off = br.scratch.alloc(on);
     let v_off = br.scratch.alloc(hn);
     br.scratch.buf[o_off..o_off + on].copy_from_slice(opp_reach);
@@ -150,25 +155,31 @@ pub fn best_response_policy<G: Game, P: StrategyProfile>(
 }
 
 /// Value to `hero` when both players follow `profile`, in chips per hand.
-pub fn expected_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P) -> f32 {
+pub fn expected_value<G: Game + Sync, P: StrategyProfile>(game: &G, hero: u8, profile: &P) -> f32 {
     root_value(game, hero, profile, false)
 }
 
 /// Best-response values for both players plus the exploitability of `profile`.
-pub fn exploitability<G: Game, P: StrategyProfile>(game: &G, profile: &P) -> ExploitReport {
+pub fn exploitability<G: Game + Sync, P: StrategyProfile>(game: &G, profile: &P) -> ExploitReport {
     let br = [best_response_value(game, 0, profile), best_response_value(game, 1, profile)];
     // Zero-sum: `EV_0 + EV_1 == 0`, so `gain[0] + gain[1] == br[0] + br[1]` exactly and
     // the two expected-value walks would only recompute a cancelling pair. Taking this
     // branch is what keeps every chip solve bit-identical to before `gain` existed.
     let gain = if game.zero_sum() {
+        debug_assert!(
+            br[0] + br[1] >= -1e-3,
+            "zero-sum exploitability cannot be negative: br {br:?} (sum {})",
+            br[0] + br[1]
+        );
         br
     } else {
-        [br[0] - expected_value(game, 0, profile), br[1] - expected_value(game, 1, profile)]
+        let g = [br[0] - expected_value(game, 0, profile), br[1] - expected_value(game, 1, profile)];
+        debug_assert!(
+            g[0] >= -1e-3 && g[1] >= -1e-3,
+            "a unilateral best response cannot lose to the profile it deviates from: gain {g:?}"
+        );
+        g
     };
-    debug_assert!(
-        gain[0] >= -1e-3 && gain[1] >= -1e-3,
-        "a unilateral best response cannot lose to the profile it deviates from: gain {gain:?}"
-    );
     let chips = gain[0] + gain[1];
     ExploitReport { br, gain, chips, pct_of_pot: 100.0 * chips / game.root_pot() }
 }
@@ -185,7 +196,7 @@ pub fn exploitability<G: Game, P: StrategyProfile>(game: &G, profile: &P) -> Exp
 /// the opponent mass compatible with each hero combo. Divide by the latter to get a
 /// per-combo EV, or dot with hero's own reach and divide by the normalizer to get a
 /// scalar in chips per hand (which is what [`expected_value`] does).
-pub fn subtree_values<G: Game, P: StrategyProfile>(
+pub fn subtree_values<G: Game + Sync, P: StrategyProfile>(
     game: &G,
     node: u32,
     hero: u8,
@@ -198,7 +209,7 @@ pub fn subtree_values<G: Game, P: StrategyProfile>(
     debug_assert_eq!(out.len(), game.combo_count(node, hero));
     let (on, hn) = (opp_reach.len(), out.len());
 
-    let mut br = Br { game, profile, scratch: Scratch::new(), maximize, record: None };
+    let mut br = Br { game, profile, scratch: Scratch::new(), maximize, record: None, fork: true };
     let o_off = br.scratch.alloc(on);
     let v_off = br.scratch.alloc(hn);
     br.scratch.buf[o_off..o_off + on].copy_from_slice(opp_reach);
@@ -206,7 +217,7 @@ pub fn subtree_values<G: Game, P: StrategyProfile>(
     out.copy_from_slice(&br.scratch.buf[v_off..v_off + hn]);
 }
 
-fn root_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P, maximize: bool) -> f32 {
+fn root_value<G: Game + Sync, P: StrategyProfile>(game: &G, hero: u8, profile: &P, maximize: bool) -> f32 {
     let root = game.root();
     let hn = game.combo_count(root, hero);
     let mut values = vec![0.0f32; hn];
@@ -219,15 +230,20 @@ fn root_value<G: Game, P: StrategyProfile>(game: &G, hero: u8, profile: &P, maxi
     total / game.normalizer()
 }
 
+/// Recorded pure best-response policy: `(node_id, action_major_strategy)` entries.
+type PolicyEntries = Vec<(u32, Vec<f32>)>;
+
 struct Br<'a, G: Game, P: StrategyProfile> {
     game: &'a G,
     profile: &'a P,
     scratch: Scratch,
     maximize: bool,
-    record: Option<&'a mut Vec<(u32, Vec<f32>)>>,
+    record: Option<&'a mut PolicyEntries>,
+    #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
+    fork: bool,
 }
 
-impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
+impl<G: Game + Sync, P: StrategyProfile> Br<'_, G, P> {
     /// Fills `scratch[sig .. sig + size]` with the acting player's strategy at `node`:
     /// the lock when the node is locked, `profile`'s answer otherwise.
     ///
@@ -254,11 +270,102 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
     /// `scratch[out .. out + hn]`. Hero's own reach is never needed: at hero's nodes we
     /// either maximize per combo or weight by hero's own strategy.
     fn walk(&mut self, node: u32, hero: u8, o_off: usize, on: usize, out: usize, hn: usize) {
+        // Exact for read-only CFV/BR traversals: when every opponent combo has zero reach
+        // into this subtree, every terminal payoff is identically zero.
+        if self.record.is_none() && self.scratch.buf[o_off..o_off + on].iter().all(|&r| r == 0.0) {
+            self.scratch.zero(out, hn);
+            return;
+        }
         let g = self.game;
         match g.node(node) {
             NodeInfo::Terminal => {
                 let (r, w) = read_write(&mut self.scratch.buf, o_off, on, out, hn);
                 g.terminal_utility(node, hero, r, w);
+            }
+            #[cfg(feature = "parallel")]
+            NodeInfo::Chance { num_outcomes } if self.fork && num_outcomes >= PAR_MIN_OUTCOMES => {
+                let profile = self.profile;
+                let maximize = self.maximize;
+                let parent_opp: &[f32] = &self.scratch.buf[o_off..o_off + on];
+                if let Some(rec) = self.record.as_deref_mut() {
+                    let results: Vec<(Vec<f32>, PolicyEntries)> = (0..num_outcomes)
+                        .into_par_iter()
+                        .map_init(Scratch::new, |sc, k| {
+                            let edge = g.chance_outcome(node, k);
+                            let map_h = edge.parent_of_child[hero as usize];
+                            let map_o = edge.parent_of_child[(1 - hero) as usize];
+                            let (chn, con) = (map_h.len(), map_o.len());
+                            sc.top = 0;
+                            let co = sc.alloc(con);
+                            let cout = sc.alloc(chn);
+                            for (t, &p) in map_o.iter().enumerate() {
+                                sc.buf[co + t] = parent_opp[p as usize] * edge.weight;
+                            }
+                            let mut local_policy = Vec::new();
+                            let mut child_br = Br {
+                                game: g,
+                                profile,
+                                scratch: Scratch { buf: std::mem::take(&mut sc.buf), top: sc.top },
+                                maximize,
+                                record: Some(&mut local_policy),
+                                fork: false,
+                            };
+                            child_br.walk(edge.child, hero, co, con, cout, chn);
+                            let vals = child_br.scratch.buf[cout..cout + chn].to_vec();
+                            sc.buf = child_br.scratch.buf;
+                            (vals, local_policy)
+                        })
+                        .collect();
+
+                    self.scratch.zero(out, hn);
+                    let out_slice = &mut self.scratch.buf[out..out + hn];
+                    for (k, (vals, local_policy)) in results.into_iter().enumerate() {
+                        let map_h = g.chance_outcome(node, k).parent_of_child[hero as usize];
+                        for (t, &p) in map_h.iter().enumerate() {
+                            out_slice[p as usize] += vals[t];
+                        }
+                        rec.extend(local_policy);
+                    }
+                } else {
+                    let results: Vec<Vec<f32>> = (0..num_outcomes)
+                        .into_par_iter()
+                        .map_init(Scratch::new, |sc, k| {
+                            let edge = g.chance_outcome(node, k);
+                            let map_h = edge.parent_of_child[hero as usize];
+                            let map_o = edge.parent_of_child[(1 - hero) as usize];
+                            let (chn, con) = (map_h.len(), map_o.len());
+                            sc.top = 0;
+                            let co = sc.alloc(con);
+                            let cout = sc.alloc(chn);
+                            for (t, &p) in map_o.iter().enumerate() {
+                                sc.buf[co + t] = parent_opp[p as usize] * edge.weight;
+                            }
+                            let mut child_br = Br {
+                                game: g,
+                                profile,
+                                scratch: Scratch { buf: std::mem::take(&mut sc.buf), top: sc.top },
+                                maximize,
+                                record: None,
+                                fork: false,
+                            };
+                            child_br.walk(edge.child, hero, co, con, cout, chn);
+                            let vals = child_br.scratch.buf[cout..cout + chn].to_vec();
+                            sc.buf = child_br.scratch.buf;
+                            vals
+                        })
+                        .collect();
+
+                    // Deterministic sequential reduction in ascending outcome order:
+                    // bit-identical to the sequential chance loop across any thread count.
+                    self.scratch.zero(out, hn);
+                    let out_slice = &mut self.scratch.buf[out..out + hn];
+                    for (k, vals) in results.iter().enumerate() {
+                        let map_h = g.chance_outcome(node, k).parent_of_child[hero as usize];
+                        for (t, &p) in map_h.iter().enumerate() {
+                            out_slice[p as usize] += vals[t];
+                        }
+                    }
+                }
             }
             NodeInfo::Chance { num_outcomes } => {
                 self.scratch.zero(out, hn);
@@ -270,12 +377,18 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                     let save = self.scratch.top;
                     let co = self.scratch.alloc(con);
                     let cout = self.scratch.alloc(chn);
+                    let (lo, hi) = self.scratch.buf.split_at_mut(co);
+                    let opp_src = &lo[o_off..o_off + on];
+                    let co_dst = &mut hi[..con];
                     for (t, &p) in map_o.iter().enumerate() {
-                        self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
+                        co_dst[t] = opp_src[p as usize] * edge.weight;
                     }
                     self.walk(edge.child, hero, co, con, cout, chn);
+                    let (lo, hi) = self.scratch.buf.split_at_mut(cout);
+                    let out_dst = &mut lo[out..out + hn];
+                    let cout_src = &hi[..chn];
                     for (t, &p) in map_h.iter().enumerate() {
-                        self.scratch.buf[out + p as usize] += self.scratch.buf[cout + t];
+                        out_dst[p as usize] += cout_src[t];
                     }
                     self.scratch.top = save;
                 }
@@ -295,40 +408,50 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                 if self.maximize && lock.is_none() {
                     if let Some(rec) = self.record.as_deref_mut() {
                         let mut strat = vec![0.0f32; size];
+                        let (lo, hi) = self.scratch.buf.split_at_mut(evs);
+                        let out_dst = &mut lo[out..out + hn];
+                        let evs_src = &hi[..size];
                         for i in 0..hn {
                             let mut best_a = 0usize;
-                            let mut best = self.scratch.buf[evs + i];
+                            let mut best = evs_src[i];
                             for a in 1..num_actions {
-                                let v = self.scratch.buf[evs + a * hn + i];
+                                let v = evs_src[a * hn + i];
                                 if v > best {
                                     best = v;
                                     best_a = a;
                                 }
                             }
-                            self.scratch.buf[out + i] = best;
+                            out_dst[i] = best;
                             strat[best_a * hn + i] = 1.0;
                         }
                         rec.push((node, strat));
                     } else {
-                        for i in 0..hn {
-                            let mut best = self.scratch.buf[evs + i];
-                            for a in 1..num_actions {
-                                let v = self.scratch.buf[evs + a * hn + i];
-                                if v > best {
-                                    best = v;
+                        let (lo, hi) = self.scratch.buf.split_at_mut(evs);
+                        let out_dst = &mut lo[out..out + hn];
+                        let evs_src = &hi[..size];
+                        out_dst.copy_from_slice(&evs_src[..hn]);
+                        for a in 1..num_actions {
+                            let ev_a = &evs_src[a * hn..(a + 1) * hn];
+                            for (dst, &v) in out_dst.iter_mut().zip(ev_a) {
+                                if v > *dst {
+                                    *dst = v;
                                 }
                             }
-                            self.scratch.buf[out + i] = best;
                         }
                     }
                 } else {
                     let sig = self.scratch.alloc(size);
                     self.fill_strategy(lock, node, sig, size);
-                    self.scratch.zero(out, hn);
+                    let (lo, hi) = self.scratch.buf.split_at_mut(evs);
+                    let out_dst = &mut lo[out..out + hn];
+                    let (evs_src, sig_part) = hi.split_at(sig - evs);
+                    let sig_src = &sig_part[..size];
+                    out_dst.fill(0.0);
                     for a in 0..num_actions {
-                        for i in 0..hn {
-                            let v = self.scratch.buf[sig + a * hn + i] * self.scratch.buf[evs + a * hn + i];
-                            self.scratch.buf[out + i] += v;
+                        let s_a = &sig_src[a * hn..(a + 1) * hn];
+                        let e_a = &evs_src[a * hn..(a + 1) * hn];
+                        for ((dst, &s), &e) in out_dst.iter_mut().zip(s_a).zip(e_a) {
+                            *dst += s * e;
                         }
                     }
                 }
@@ -344,17 +467,80 @@ impl<G: Game, P: StrategyProfile> Br<'_, G, P> {
                     let save = self.scratch.top;
                     let co = self.scratch.alloc(on);
                     let tmp = self.scratch.alloc(hn);
-                    for i in 0..on {
-                        self.scratch.buf[co + i] = self.scratch.buf[o_off + i] * self.scratch.buf[sig + a * on + i];
+                    {
+                        let (lo, hi) = self.scratch.buf.split_at_mut(co);
+                        let o_src = &lo[o_off..o_off + on];
+                        let s_a = &lo[sig + a * on..sig + (a + 1) * on];
+                        let co_dst = &mut hi[..on];
+                        for ((dst, &o), &s) in co_dst.iter_mut().zip(o_src).zip(s_a) {
+                            *dst = o * s;
+                        }
                     }
                     self.walk(g.child(node, a), hero, co, on, tmp, hn);
-                    for i in 0..hn {
-                        self.scratch.buf[out + i] += self.scratch.buf[tmp + i];
+                    {
+                        let (lo, hi) = self.scratch.buf.split_at_mut(tmp);
+                        let out_dst = &mut lo[out..out + hn];
+                        let tmp_src = &hi[..hn];
+                        for (dst, &v) in out_dst.iter_mut().zip(tmp_src) {
+                            *dst += v;
+                        }
                     }
                     self.scratch.top = save;
                 }
                 self.scratch.top = base;
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod parallel_tests {
+    use super::*;
+    use crate::cfr::{DcfrParams, Solver};
+    use crate::config::{Sizings, SolveConfig};
+    use crate::nlhe::NlheGame;
+
+    #[test]
+    fn parallel_exploitability_is_bit_identical_across_thread_counts() {
+        let mut cfg = SolveConfig {
+            board: "Qs Jh 2h 8c".to_string(),
+            oop_range: "88+,AJs+,KQs,AQo+".to_string(),
+            ip_range: "99+,AJs+,AQo+".to_string(),
+            effective_stack: 40.0,
+            starting_pot: 6.0,
+            raise_cap: 1,
+            ..SolveConfig::default()
+        };
+        cfg.sizings.oop.turn.bet = Sizings::new(&[75.0], false);
+        cfg.sizings.ip.turn.bet = Sizings::new(&[75.0], false);
+        cfg.sizings.oop.river.bet = Sizings::new(&[75.0], true);
+        cfg.sizings.ip.river.bet = Sizings::new(&[75.0], true);
+
+        let game = NlheGame::new(&cfg).expect("builds");
+        let mut solver = Solver::new(game);
+        solver.run(30, &DcfrParams::from_config(&cfg), 0, |_, _, _| {});
+
+        let measure = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool");
+            pool.install(|| {
+                let expl = solver.exploitability();
+                let ev0 = solver.expected_value(0);
+                let ev1 = solver.expected_value(1);
+                let (br0, pol0) = best_response_policy(solver.game(), 0, &solver.average());
+                (expl, ev0, ev1, br0, pol0)
+            })
+        };
+
+        let (e1, v0_1, v1_1, br0_1, pol0_1) = measure(1);
+        for n in [2usize, 4] {
+            let (en, v0_n, v1_n, br0_n, pol0_n) = measure(n);
+            assert_eq!(e1.br[0].to_bits(), en.br[0].to_bits(), "br[0] bits differ at {n} threads");
+            assert_eq!(e1.br[1].to_bits(), en.br[1].to_bits(), "br[1] bits differ at {n} threads");
+            assert_eq!(e1.chips.to_bits(), en.chips.to_bits(), "chips bits differ at {n} threads");
+            assert_eq!(v0_1.to_bits(), v0_n.to_bits(), "ev0 bits differ at {n} threads");
+            assert_eq!(v1_1.to_bits(), v1_n.to_bits(), "ev1 bits differ at {n} threads");
+            assert_eq!(br0_1.to_bits(), br0_n.to_bits(), "br_policy val differs at {n} threads");
+            assert_eq!(pol0_1, pol0_n, "br_policy differs at {n} threads");
         }
     }
 }

@@ -117,7 +117,7 @@ pub struct ChanceEdge<'a> {
 ///
 /// All slices are indexed by *live combo slot at the node in question*, never by a
 /// global combo id. `player`/`hero` is 0 for OOP, 1 for IP.
-pub trait Game {
+pub trait Game: Sync {
     /// Index of the root node.
     fn root(&self) -> u32;
 
@@ -182,16 +182,15 @@ pub trait Game {
     /// Whether every terminal is exactly zero-sum per joint combo pair, i.e. whether
     /// the convention in the module docs actually holds.
     ///
-    /// `true` for every chip game, including a raked one — rake makes the sum a
-    /// negative *constant*, which `br::exploitability` still handles by comparing
-    /// against that floor. `false` only for a genuinely general-sum payoff map, where
-    /// the two utilities sum to something that varies across terminals. The default is
-    /// `true`, so an existing implementation keeps the exploitability it always had,
-    /// bit for bit.
+    /// `true` for rake-free chip games. `false` for tournament ICM and raked cash games,
+    /// where `u0 + u1` varies across terminals (`-rake(pot)` or field-equity leakage).
+    /// The default is `true`, so an existing implementation keeps the exploitability it
+    /// always had, bit for bit.
     ///
     /// The one consumer is [`crate::br::exploitability`]: `false` makes it spend two
     /// extra tree walks measuring each player's expected value, so it can report
-    /// NashConv instead of the meaningless sum of best-response values.
+    /// true non-negative unilateral gain (`(br[0] - EV[0]) + (br[1] - EV[1])`) instead
+    /// of the shifted sum of best-response values.
     fn zero_sum(&self) -> bool {
         true
     }

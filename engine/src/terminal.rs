@@ -105,11 +105,72 @@ pub fn fold_ev(hero: &[Hand], villain: &[Hand], villain_reach: &[f32], payoff: f
     }
 }
 
+/// Accumulates total reach and per-card reach over one side (no per-combo table). O(M).
+#[inline]
+fn accumulate_cards(hands: &[Hand], reach: &[f32], by_card: &mut [f64; NUM_CARDS]) -> f64 {
+    let mut total = 0.0f64;
+    for (h, &w) in hands.iter().zip(reach) {
+        debug_assert!(
+            h.0 != h.1 && (h.0 as usize) < NUM_CARDS && (h.1 as usize) < NUM_CARDS,
+            "hand must be two distinct cards in 0..52"
+        );
+        let w = w as f64;
+        total += w;
+        by_card[h.0 as usize] += w;
+        by_card[h.1 as usize] += w;
+    }
+    total
+}
+
+/// Fast-path [`fold_ev`] using a precomputed `same_combo` index table (`same_combo[i]` is
+/// the villain slot holding the exact same two cards as `hero[i]`, or `u32::MAX` if absent).
+///
+/// Avoids zeroing and indexing the 10.6 KB `[f64; 1326]` combo table on every fold
+/// terminal while producing bit-identical `f32` outputs.
+pub fn fold_ev_indexed(
+    hero: &[Hand],
+    villain: &[Hand],
+    villain_reach: &[f32],
+    same_combo: &[u32],
+    payoff: f64,
+    out: &mut [f32],
+) {
+    assert_eq!(villain.len(), villain_reach.len(), "villain/reach length mismatch");
+    assert_eq!(hero.len(), out.len(), "out/hero length mismatch");
+    assert_eq!(hero.len(), same_combo.len(), "same_combo/hero length mismatch");
+
+    let mut by_card = [0f64; NUM_CARDS];
+    let total = accumulate_cards(villain, villain_reach, &mut by_card);
+
+    for ((h, &same), o) in hero.iter().zip(same_combo).zip(out.iter_mut()) {
+        let exact = if same != u32::MAX { villain_reach[same as usize] as f64 } else { 0.0 };
+        let live = total - by_card[h.0 as usize] - by_card[h.1 as usize] + exact;
+        *o = (payoff * live) as f32;
+    }
+}
+
+/// Packed sorted-hand entry stored contiguously in [`SortedRanks`] so the showdown
+/// sweep reads `(idx, c0, c1)` directly without random-accessing the unsorted `hands` slice.
+#[derive(Clone, Copy, Debug)]
+struct RankedHand {
+    idx: u16,
+    c0: u8,
+    c1: u8,
+}
+
+/// Precomputed equal-rank slice `[start..end)` inside [`SortedRanks::entries`].
+#[derive(Clone, Copy, Debug)]
+struct RankGroup {
+    rank: u32,
+    start: u32,
+    end: u32,
+}
+
 /// One side's hands sorted ascending by 7-card rank on a fixed board.
 ///
 /// Depends only on the board and the hand list, so it is the per-river
-/// ranking the CFR layer caches and hands to [`showdown_ev_ranked`] every
-/// iteration.
+/// ranking the CFR layer caches and hands to [`showdown_ev_ranked`] or
+/// [`showdown_ev_indexed`] every iteration.
 #[derive(Clone, Debug)]
 pub struct SortedRanks {
     /// Indices into the source hand slice, ascending by rank.
@@ -117,17 +178,40 @@ pub struct SortedRanks {
     /// `ranks[i]` is the rank of `hands[order[i]]` - stored in sorted order so
     /// the sweep reads it without an indirection.
     ranks: Vec<u32>,
+    /// Packed `(idx, c0, c1)` entries in the exact same order as `order`.
+    entries: Vec<RankedHand>,
+    /// Precomputed equal-rank group boundaries `(rank, start, end)` into `entries`.
+    groups: Vec<RankGroup>,
 }
 
 impl SortedRanks {
     /// Ranks every hand with [`eval7`] and sorts. O(K) evaluations plus
     /// O(K log K).
     pub fn new(board: &[Card; 5], hands: &[Hand]) -> SortedRanks {
+        assert!(hands.len() <= u16::MAX as usize, "hand list exceeds u16::MAX");
         let by_hand: Vec<u32> = hands.iter().map(|&h| hand_rank(board, h)).collect();
         let mut order: Vec<u32> = (0..hands.len() as u32).collect();
         order.sort_unstable_by_key(|&i| by_hand[i as usize]);
-        let ranks = order.iter().map(|&i| by_hand[i as usize]).collect();
-        SortedRanks { order, ranks }
+        let ranks: Vec<u32> = order.iter().map(|&i| by_hand[i as usize]).collect();
+        let entries: Vec<RankedHand> = order
+            .iter()
+            .map(|&i| {
+                let h = hands[i as usize];
+                RankedHand { idx: i as u16, c0: h.0, c1: h.1 }
+            })
+            .collect();
+        let mut groups = Vec::new();
+        let mut i = 0usize;
+        while i < ranks.len() {
+            let r = ranks[i];
+            let mut j = i + 1;
+            while j < ranks.len() && ranks[j] == r {
+                j += 1;
+            }
+            groups.push(RankGroup { rank: r, start: i as u32, end: j as u32 });
+            i = j;
+        }
+        SortedRanks { order, ranks, entries, groups }
     }
 
     pub fn len(&self) -> usize {
@@ -136,6 +220,89 @@ impl SortedRanks {
 
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
+    }
+}
+
+/// Fast-path [`showdown_ev_ranked`] using precomputed strength-group boundaries,
+/// packed `(idx, c0, c1)` entries, and a precomputed `same_combo` index table.
+///
+/// Eliminates the 10.6 KB `[f64; 1326]` stack zeroing, `combo_index` arithmetic,
+/// inner equal-rank scans, and unsorted `hands[order[k]]` indirections while
+/// preserving bit-identical `f64` summation order and `f32` outputs.
+#[allow(clippy::too_many_arguments)]
+pub fn showdown_ev_indexed(
+    hero_ranks: &SortedRanks,
+    villain: &[Hand],
+    villain_ranks: &SortedRanks,
+    villain_reach: &[f32],
+    same_combo: &[u32],
+    win: f64,
+    lose: f64,
+    chop: f64,
+    out: &mut [f32],
+) {
+    assert_eq!(hero_ranks.len(), out.len(), "out/hero length mismatch");
+    assert_eq!(hero_ranks.len(), same_combo.len(), "same_combo/hero length mismatch");
+    assert_eq!(villain.len(), villain_ranks.len(), "villain/ranks length mismatch");
+    assert_eq!(villain.len(), villain_reach.len(), "villain/reach length mismatch");
+
+    let mut all_card = [0f64; NUM_CARDS];
+    let all_total = accumulate_cards(villain, villain_reach, &mut all_card);
+
+    let mut below_card = [0f64; NUM_CARDS];
+    let mut below_total = 0f64;
+    let mut tie_card = [0f64; NUM_CARDS];
+
+    let v_groups = &villain_ranks.groups;
+    let v_entries = &villain_ranks.entries;
+    let h_entries = &hero_ranks.entries;
+    let mut vg_idx = 0usize;
+
+    for hg in &hero_ranks.groups {
+        let r = hg.rank;
+
+        while vg_idx < v_groups.len() && v_groups[vg_idx].rank < r {
+            let vg = v_groups[vg_idx];
+            for ev in &v_entries[vg.start as usize..vg.end as usize] {
+                let w = villain_reach[ev.idx as usize] as f64;
+                below_total += w;
+                below_card[ev.c0 as usize] += w;
+                below_card[ev.c1 as usize] += w;
+            }
+            vg_idx += 1;
+        }
+
+        let mut tie_total = 0f64;
+        let tie_slice = if vg_idx < v_groups.len() && v_groups[vg_idx].rank == r {
+            let vg = v_groups[vg_idx];
+            let sl = &v_entries[vg.start as usize..vg.end as usize];
+            for ev in sl {
+                let w = villain_reach[ev.idx as usize] as f64;
+                tie_total += w;
+                tie_card[ev.c0 as usize] += w;
+                tie_card[ev.c1 as usize] += w;
+            }
+            sl
+        } else {
+            &[]
+        };
+
+        for eh in &h_entries[hg.start as usize..hg.end as usize] {
+            let idx = eh.idx as usize;
+            let (a, b) = (eh.c0 as usize, eh.c1 as usize);
+            let same = same_combo[idx];
+            let exact = if same != u32::MAX { villain_reach[same as usize] as f64 } else { 0.0 };
+            let live = all_total - all_card[a] - all_card[b] + exact;
+            let beat = below_total - below_card[a] - below_card[b];
+            let tie = tie_total - tie_card[a] - tie_card[b] + exact;
+            let ahead = live - beat - tie;
+            out[idx] = (win * beat + lose * ahead + chop * tie) as f32;
+        }
+
+        for ev in tie_slice {
+            tie_card[ev.c0 as usize] = 0.0;
+            tie_card[ev.c1 as usize] = 0.0;
+        }
     }
 }
 
@@ -672,6 +839,42 @@ mod tests {
         let mut b = vec![0f32; hero.len()];
         showdown_ev_ranked(&hero, &hr, &villain, &vr, &reach, 2.5, -2.5, 0.0, &mut b);
         assert_eq!(a, b);
+    }
+
+    /// Fast-path `fold_ev_indexed` and `showdown_ev_indexed` must be bit-identical to
+    /// `fold_ev` and `showdown_ev_ranked`.
+    #[test]
+    fn indexed_variants_are_bit_identical_to_baseline() {
+        let mut rng = StdRng::seed_from_u64(0x005E_ED52);
+        for case in 0..25 {
+            let size = if case == 24 { Some(1081) } else { Some(120) };
+            let (board, hero, villain, reach) = random_case(&mut rng, size);
+            let mut same_combo = vec![u32::MAX; hero.len()];
+            for (i, &h) in hero.iter().enumerate() {
+                let hc = combo_index(h.0, h.1);
+                if let Some(j) = villain.iter().position(|&v| combo_index(v.0, v.1) == hc) {
+                    same_combo[i] = j as u32;
+                }
+            }
+
+            let mut f_ref = vec![0f32; hero.len()];
+            let mut f_fast = vec![0f32; hero.len()];
+            fold_ev(&hero, &villain, &reach, 7.25, &mut f_ref);
+            fold_ev_indexed(&hero, &villain, &reach, &same_combo, 7.25, &mut f_fast);
+            for i in 0..hero.len() {
+                assert_eq!(f_ref[i].to_bits(), f_fast[i].to_bits(), "fold_ev mismatch case {case} combo {i}");
+            }
+
+            let hr = SortedRanks::new(&board, &hero);
+            let vr = SortedRanks::new(&board, &villain);
+            let mut s_ref = vec![0f32; hero.len()];
+            let mut s_fast = vec![0f32; hero.len()];
+            showdown_ev_ranked(&hero, &hr, &villain, &vr, &reach, 4.5, -3.5, 0.25, &mut s_ref);
+            showdown_ev_indexed(&hr, &villain, &vr, &reach, &same_combo, 4.5, -3.5, 0.25, &mut s_fast);
+            for i in 0..hero.len() {
+                assert_eq!(s_ref[i].to_bits(), s_fast[i].to_bits(), "showdown_ev mismatch case {case} combo {i}");
+            }
+        }
     }
 
     #[test]

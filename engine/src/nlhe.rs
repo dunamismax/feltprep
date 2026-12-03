@@ -152,6 +152,9 @@ struct BoardData {
     hands: [Vec<Hand>; 2],
     /// The canonical 1326-combo index of each entry of `hands`.
     indices: [Vec<u32>; 2],
+    /// For each player `p` and live hand slot `i`, the opponent's live hand slot holding
+    /// the identical two cards, or `u32::MAX` if absent from the opponent's range.
+    same_combo: [Vec<u32>; 2],
     /// Showdown rankings, present only on a complete 5-card board.
     ranks: [Option<SortedRanks>; 2],
 }
@@ -399,13 +402,30 @@ impl NlheGame {
                         }
                     }
                 }
+                let mut same_combo = [vec![u32::MAX; hands[0].len()], vec![u32::MAX; hands[1].len()]];
+                // Both `indices[0]` and `indices[1]` are strictly increasing subsequences
+                // of canonical 1326-combo indices, so a single O(N + M) merge finds every
+                // matching pair without a HashMap.
+                let (mut i0, mut i1) = (0usize, 0usize);
+                while i0 < indices[0].len() && i1 < indices[1].len() {
+                    match indices[0][i0].cmp(&indices[1][i1]) {
+                        std::cmp::Ordering::Equal => {
+                            same_combo[0][i0] = i1 as u32;
+                            same_combo[1][i1] = i0 as u32;
+                            i0 += 1;
+                            i1 += 1;
+                        }
+                        std::cmp::Ordering::Less => i0 += 1,
+                        std::cmp::Ordering::Greater => i1 += 1,
+                    }
+                }
                 let ranks = if cards_on_board.len() == 5 {
                     let b5: [Card; 5] = cards_on_board[..5].try_into().expect("5 cards");
                     [Some(SortedRanks::new(&b5, &hands[0])), Some(SortedRanks::new(&b5, &hands[1]))]
                 } else {
                     [None, None]
                 };
-                BoardData { board: cards_on_board, hands, indices, ranks }
+                BoardData { board: cards_on_board, hands, indices, same_combo, ranks }
             })
             .collect();
 
@@ -611,7 +631,7 @@ impl NlheGame {
         let b = &self.boards[self.node_board[node as usize] as usize];
         let (h, o) = (hero as usize, 1 - hero as usize);
         let mut out = vec![0.0f32; b.hands[h].len()];
-        terminal::fold_ev(&b.hands[h], &b.hands[o], opp_reach, 1.0, &mut out);
+        terminal::fold_ev_indexed(&b.hands[h], &b.hands[o], opp_reach, &b.same_combo[h], 1.0, &mut out);
         out
     }
 
@@ -920,14 +940,14 @@ impl Game for NlheGame {
             Some(f) => {
                 // The folder is awarded nothing; the other player takes the pot.
                 let payoff = if f == hero { t.lose[h] } else { t.win[h] };
-                terminal::fold_ev(&b.hands[h], &b.hands[o], opp_reach, payoff, out);
+                terminal::fold_ev_indexed(&b.hands[h], &b.hands[o], opp_reach, &b.same_combo[h], payoff, out);
             }
-            None => terminal::showdown_ev_ranked(
-                &b.hands[h],
+            None => terminal::showdown_ev_indexed(
                 b.ranks[h].as_ref().expect("showdown on a 5-card board"),
                 &b.hands[o],
                 b.ranks[o].as_ref().expect("showdown on a 5-card board"),
                 opp_reach,
+                &b.same_combo[h],
                 t.win[h],
                 t.lose[h],
                 t.chop[h],
@@ -945,10 +965,12 @@ impl Game for NlheGame {
     }
 
     fn zero_sum(&self) -> bool {
-        // An ICM spot is general-sum: the frozen field trades equity with the pair
-        // whenever chips move, by a different amount at every terminal and not always
-        // in the same direction. See the module docs.
-        self.icm.is_none()
+        // An ICM spot is general-sum (equity trades with the frozen field), and a raked
+        // spot is also non-zero-sum with pot-dependent rake (`u0 + u1 = -rake(pot)`), so
+        // `br::exploitability` must compute unilateral gains `br[p] - EV(p)` rather than
+        // summing raw best-response values (which would be offset by `-E[rake]` and turn
+        // negative).
+        self.icm.is_none() && self.cfg.rake.percent == 0.0
     }
 
     fn locked_strategy(&self, node: u32) -> Option<&[f32]> {
@@ -1746,13 +1768,23 @@ mod tests {
             assert!((u0[0] + u1[0] + rake as f32).abs() < 1e-4, "terminal {t}: {} + {} != -rake {rake}", u0[0], u1[0]);
         }
 
-        // Raked solve: exploitability is measured against a floor of -expected rake, so
-        // the raw sum of best responses no longer bottoms out at zero.
+        // Raked solve: pot-dependent rake makes `u0 + u1 = -rake(pot)` vary across
+        // terminals, so `zero_sum()` is false and `exploitability()` measures true
+        // non-negative unilateral gain (`gain[0] + gain[1]`) approaching 0 at Nash.
+        assert!(!g.zero_sum(), "raked game is non-zero-sum");
         let mut s = Solver::new(g);
         s.run(3_000, &DcfrParams::default(), 0, |_, _, _| {});
         let (v0, v1) = (s.expected_value(0), s.expected_value(1));
-        println!("raked EV: OOP {v0:.6} IP {v1:.6} sum {:.6} (negative = rake paid)", v0 + v1);
+        let expl = s.exploitability();
+        println!(
+            "raked EV: OOP {v0:.6} IP {v1:.6} sum {:.6} (negative = rake paid)  expl {:.6} ({:.4}% pot)",
+            v0 + v1,
+            expl.chips,
+            expl.pct_of_pot
+        );
         assert!(v0 + v1 < -0.1, "raked values should sum to minus the expected rake");
+        assert!(expl.chips >= -1e-4, "raked exploitability must be non-negative, got {}", expl.chips);
+        assert!(expl.pct_of_pot < 0.05, "raked spot should converge cleanly, got {}% pot", expl.pct_of_pot);
     }
 
     #[test]

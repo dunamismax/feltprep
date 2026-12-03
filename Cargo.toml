@@ -1,6 +1,6 @@
 [workspace]
 members = ["engine", "cli", "server", "wasm"]
-exclude = ["reference/gtopen"]
+exclude = ["reference/gtopen", "tools/crosscheck"]
 resolver = "2"
 
 [profile.release]

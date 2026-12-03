@@ -60,6 +60,10 @@ pub struct BenchArgs {
     /// Print a single JSON object with all measured fields instead of human-readable text.
     #[arg(long)]
     json: bool,
+
+    /// Optional path to save the solved spot as a compact `.fpsol` binary archive.
+    #[arg(long)]
+    save: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,6 +230,17 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
     let ev_oop = solver.expected_value(0);
     let ev_ip = solver.expected_value(1);
     let mem = telemetry::process_memory();
+
+    if let Some(save_path) = &args.save {
+        let sol = engine::solution::Solution::from_solver(&solver, wall_ms / 1000.0);
+        let bytes = engine::binary::encode_fpsol(&sol)?;
+        if let Some(parent) = save_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("failed to create dir {:?}: {e}", parent))?;
+            }
+        }
+        std::fs::write(save_path, bytes).map_err(|e| format!("failed to write {:?}: {e}", save_path))?;
+    }
 
     let summary = BenchSummary {
         config: args.config.display().to_string(),

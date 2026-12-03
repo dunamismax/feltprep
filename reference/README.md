@@ -23,7 +23,7 @@ This directory holds read-only copies of the upstream source repositories that F
 - **What is included in [`reference/gtopen/`](gtopen/):**
   - Complete Rust solver and server source (`crates/solver/`, `crates/server/`, `Cargo.toml`, `Cargo.lock`).
   - Complete browser UI (`web/index.html`, `web/css/`, `web/js/` — including `range_editor.js`, `browse.js`, `reports.js`, `best_size.js`, `classify.js`, `api.js`).
-  - Technical documentation (`docs/`), benchmarks (`bench/`, `bench_spot.json`), tools (`tools/`), `README.md`, `CHANGELOG.md`, `TODO.md`, `AGENTS.md`, and `research/preflop-evolution/conditional-hu-20260919/subtree.json` (65 KB, required by a solver integration test).
+  - Technical documentation (`docs/`), benchmarks (`bench/`, `bench_spot.json`), tools (`tools/`), `README.md`, `CHANGELOG.md`, `TODO.md`, `AGENTS.md`, plus the three small JSON files required by `crates/solver` compilation/tests: `research/preflop-evolution/conditional-hu-20260919/subtree.json` (65 KB), `cache/contextual/ignition-nl10-reraise-v1.json` (296 KB), and `research/preflop-evolution/behavior/pass3/evidence-metadata.json` (16 KB) — all exact verbatim files from commit `5983432658429c3f7e63eff6b761b5cf194e59a3`.
 - **What was omitted to keep repository size healthy (~4.4 GB excluded):**
   - Raw experiment dumps and disassembly artifacts (`research/` 3.8 GB, `web/research/` 444 MB, `tools/research/` 16 MB, `m5_spots/data/` 15 MB).
   - Pre-trained binary neural-network weights for GTOpen's preflop leaf model (`cache/` 120 MB: `leaf_net_v1..v4.bin`, `archetypes.json`).

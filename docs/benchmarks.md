@@ -80,6 +80,60 @@ Measured with `nice -n 19 cargo run -p engine --release --locked --example bench
 
 Turn `.fpsol` load is **7.18 ms** (well under the `< 50 ms` target) and flop archives compress **13.44×** smaller than JSON while loading **8.2×** faster.
 
+## GTOpen cross-check parity (`P5.1`)
+
+Automated cross-check harness (`tools/crosscheck/`, compiled against FeltPrep's `solver` and `reference/gtopen`'s `solve-cli` at commit `5983432`) run on 2026-12-02 at `nice -n 19`, `4` threads, `f32` storage, DCFR (`alpha=1.5, beta=0.0, gamma=2.0`), check cadence every `10` iterations, to the same mathematical **0.20% pot NashConv** target (`0.20%` in FeltPrep `gain[0] + gain[1]` = `0.10%` in GTOpen per-player average `(gain[0] + gain[1]) / 2`; explicit unit conversions: `allin_threshold` percent → CLI fraction, `rake.percent` percent → `rake_pct` fraction). System load during capture: `7.1–13.2` on 10-core Apple M5.
+
+### Apples-to-apples (`SOLVER_ISO=0`, DCFR `f32`, 4 threads)
+
+| Spot | Reachable nodes (GTOpen alloc) | Max amt diff | FP / GT iters | FP / GT NashConv (% pot) | EV OOP (FP / GT, Δ) | EV IP (FP / GT, Δ) | Root max Δfreq | Mean node L1 (`N` nodes) | Combo EV `r` (OOP / IP) | Wall ms (FP / GT) | Peak RSS MiB (FP / GT) | Status |
+| --- | ---: | ---: | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- |
+| `river-srp` | 69 (69) | `0.0216` | 280 / 300 | `0.188% / 0.194%` | `-0.3744 / -0.3748` (`0.0004`) | `+0.3744 / +0.3748` (`0.0004`) | `0.0031` | `0.0034` (12) | `1.00000 / 1.00000` | `98.3 / 172.0` | `4.0 / 4.0` | **PASS** |
+| `river-raked` (5%, cap 3) | 69 (69) | `0.0216` | 230 / 250 | `0.199% / 0.196%` | `-0.8550 / -0.8555` (`0.0005`) | `-0.1464 / -0.1458` (`0.0006`) | `0.0054` | `0.0063` (12) | `1.00000 / 1.00000` | `85.4 / 76.2` | `4.1 / 4.0` | **PASS** |
+| `river-locked` (root OOP) | 69 (69) | `0.0216` | 130 / 130 | `0.200% / 0.192%` | `-2.0364 / -2.0374` (`0.0010`) | `+2.0364 / +2.0374` (`0.0010`) | `0.0000` | `0.0099` (11) | `1.00000 / 1.00000` | `43.5 / 40.4` | `4.1 / 4.0` | **PASS** |
+| `turn-srp` | 2,604 (2,604) | `0.0750` | 290 / 280 | `0.192% / 0.194%` | `-0.2531 / -0.2529` (`0.0002`) | `+0.2531 / +0.2529` (`0.0002`) | `0.0023` | `0.0036` (5) | `1.00000 / 1.00000` | `1,591.0 / 995.2` | `13.8 / 16.0` | **PASS** |
+| `flop-small` | 149,361 (152,448) | `0.0000` | 150 / 160 | `0.187% / 0.190%` | `-0.6278 / -0.6278` (`0.0001`) | `+0.6278 / +0.6278` (`0.0001`) | `0.0009` | `0.0011` (4) | `1.00000 / 1.00000` | `7,596.2 / 5,378.8` | `94.6 / 95.0` | **PASS** |
+
+With GTOpen suit isomorphism enabled (`SOLVER_ISO=1`, target reference for `P5.3`), `flop-small` (`Qs Jh 2h`, two-tone) drops from `5,378.8 ms` to `2,843.1 ms` (`1.89×` speedup, `87.0 MiB` RSS) with identical EV/strategy parity (`dEV 0.0001`, `r = 1.00000 / 1.00000`).
+
+### Cross-check notes
+
+1. **Exact structural & mathematical parity.** Every reachable decision, chance, fold, and showdown node matches 1-to-1 across all 5 spots (GTOpen allocates ~2% unreachable duplicate-card slots under flop river chance nodes that its traversal skips). Root EVs agree within `0.0001–0.0010` chips (`< 0.01%` pot), root action frequencies agree within `0.00–0.54` percentage points, and per-combo root EV Pearson correlation is **`1.00000`** for both OOP and IP across every spot.
+2. **Real bug caught during `P5.1`.** Cross-checking `river-raked` caught that `NlheGame::zero_sum()` previously returned `true` for raked cash games, causing `br::exploitability` to report `BR_0 + BR_1` shifted by `-E[rake]` (negative!) and tripping early-stop immediately on iteration 1. Fixing `NlheGame::zero_sum()` to `self.icm.is_none() && self.cfg.rake.percent == 0.0` (matching GTOpen's `general_sum()`) restored true non-negative unilateral-gain measurement and `0.0005` chip parity against GTOpen.
+3. **Bet-amount rounding difference.** FeltPrep rounds each bet/raise to the `0.01` chip grid while GTOpen keeps unrounded `f64` (`0.0000` diff on exact-grid `flop-small`; `0.0216`–`0.0750` chips across multi-raise pots on `river-srp`/`turn-srp`).
+
+```sh
+nice -n 19 cargo test --release --manifest-path tools/crosscheck/Cargo.toml
+nice -n 19 cargo run --release --manifest-path tools/crosscheck/Cargo.toml -- --threads 4 --target-pct 0.2
+```
+
+## Parallel best-response and hot-path optimizations (`P5.2`)
+
+Same-session before/after comparison on 2026-12-02 (`nice -n 19`, `f32`, `4` threads, `--report-every 25`, `--no-early-stop`, Apple M5; load `10.0` before / `17.2` after). Every optimization is **100% bit-identical** to the baseline (`fingerprint.rs` 5/5 unchanged, `br::parallel_tests` bit-exact across 1/2/4 threads, `terminal::indexed_variants_are_bit_identical_to_baseline` bit-exact, and `tools/crosscheck` 5/5 PASS):
+
+- **Parallel deterministic `engine::br`** across outermost chance nodes (`PAR_MIN_OUTCOMES`, parallel-map / sequential-reduce in ascending card order) + exact zero-opponent-reach subtree skipping on read-only CFV/BR traversals.
+- **Zero-memset terminal sweeps (`fold_ev_indexed` / `showdown_ev_indexed`)** with precomputed `same_combo` index tables per `BoardData` (eliminating the `10.6 KiB` `[f64; 1326]` stack zeroing and `combo_index` arithmetic on every terminal), packed 4-byte `RankedHand { idx, c0, c1 }` entries, and precomputed `RankGroup` boundaries inside `SortedRanks`.
+- **Parallel `Solver::discount` / `Array::scale_all`** across `65,536`-element Rayon chunks + specialized contiguous-slice SIMD-friendly loops for `regret_matching` (`n_act = 2/3/4`), `average_strategy_into`, `node_value`, `accumulate`, and reach multiplies.
+
+| Spot (`f32`, 4 threads) | Metric | Before (`P5.1`) | After (`P5.2`) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| `turn-srp` (200 it, 8 BR) | Wall / CFR / BR (ms) | `840.6 / 762.1 / 78.5` | **`599.7 / 578.8 / 20.9`** | **1.40× wall · 3.76× BR** |
+| `turn-srp` | ms/iter (CFR) / Peak RSS | `3.811` / `13.6 MiB` | **`2.894`** / `14.5 MiB` | **1.32× CFR** |
+| `flop-small` (200 it, 8 BR) | Wall / CFR / BR (ms) | `7,854.0 / 7,105.8 / 748.3` | **`4,557.4 / 4,400.7 / 156.8`** | **1.72× wall · 4.77× BR** |
+| `flop-small` | ms/iter (CFR) / Peak RSS | `35.529` / `94.7 MiB` | **`22.003`** / `96.4 MiB` | **1.61× CFR** |
+| `flop-srp` (100 it, 4 BR) | Wall / CFR / BR (ms) | `76,457.4 / 69,240.5 / 7,216.9` | **`44,931.0 / 43,457.4 / 1,473.6`** | **1.70× wall · 4.90× BR** |
+| `flop-srp` | ms/iter (CFR) / Peak RSS | `692.405` / `1,492.6 MiB` | **`434.574`** / `1,504.7 MiB` | **1.59× CFR** |
+
+### Head-to-head vs GTOpen after `P5.2` (`SOLVER_ISO=0`, DCFR `f32`, 4 threads, `0.20%` NashConv target)
+
+| Spot | FeltPrep wall (`P5.1` → `P5.2`) | GTOpen wall (`iso=off`) | Peak RSS (FP / GT) | Parity |
+| --- | --- | ---: | --- | --- |
+| `river-srp` | `98.3 ms` → **`70.8 ms`** | `85.2 ms` | `4.0 / 4.0 MiB` | **PASS** (`dEV 0.0004`, `r = 1.00000`) |
+| `river-raked` | `85.4 ms` → **`55.1 ms`** | `73.5 ms` | `4.1 / 4.0 MiB` | **PASS** (`dEV 0.0006`, `r = 1.00000`) |
+| `river-locked` | `43.5 ms` → **`28.5 ms`** | `38.4 ms` | `4.1 / 4.0 MiB` | **PASS** (`dEV 0.0010`, `r = 1.00000`) |
+| `turn-srp` | `1,591.0 ms` → **`997.1 ms`** | `893.0 ms` | `14.7 / 16.0 MiB` | **PASS** (`dEV 0.0002`, `r = 1.00000`) |
+| `flop-small` | `7,596.2 ms` → **`3,493.5 ms`** | `3,878.6 ms` | `96.4 / 102.0 MiB` | **PASS** (`dEV 0.0001`, `r = 1.00000`) |
+
 ## Reproduction commands
 
 ```sh
