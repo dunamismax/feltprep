@@ -39,7 +39,7 @@ feltprep.com {
 		zone feltprep_compute {
 			match {
 				method POST
-				path /api/v1/preflight /api/v1/solves /api/v1/solutions/*/resume /api/v1/solutions/import
+				path /api/v1/preflight /api/v1/solves /api/v1/solutions/*/resume /api/v1/solutions/import /api/v1/reports/preflight /api/v1/reports /api/v1/reports/*/resume
 			}
 			key {remote_host}
 			events 40
@@ -65,6 +65,13 @@ feltprep.com {
 
 	# SSE progress streams flush immediately and survive Caddy config reloads.
 	handle /api/v1/solves/*/events {
+		reverse_proxy 127.0.0.1:4326 {
+			flush_interval -1
+			stream_close_delay 5m
+		}
+	}
+
+	handle /api/v1/reports/*/events {
 		reverse_proxy 127.0.0.1:4326 {
 			flush_interval -1
 			stream_close_delay 5m

@@ -3224,3 +3224,438 @@ a:hover {
 	flex-shrink: 0;
 	white-space: nowrap;
 }
+
+/* ==========================================================================
+ * Aggregate Flop Reports Studio (P4.2)
+ * ========================================================================== */
+
+.fp-h3 {
+	font-size: 0.95rem;
+	font-weight: 600;
+	color: var(--color-ink-primary);
+	margin: 0 0 0.35rem;
+}
+
+.fp-rep-hero-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.85rem;
+}
+
+.fp-rep-gate-banner {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+}
+
+.fp-rep-layout {
+	display: grid;
+	grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr);
+	gap: 1rem;
+	align-items: start;
+}
+
+.fp-rep-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	max-height: 36rem;
+	overflow-y: auto;
+	padding-right: 0.15rem;
+}
+
+.fp-rep-list-item {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	width: 100%;
+	padding: 0.65rem 0.75rem;
+	border-radius: 0.55rem;
+	border: 1px solid var(--color-border-subtle);
+	background-color: var(--color-canvas);
+	color: var(--color-ink-primary);
+	text-align: left;
+	cursor: pointer;
+}
+
+.fp-rep-list-item:hover {
+	background-color: var(--color-hover);
+	border-color: var(--color-border-strong);
+}
+
+.fp-rep-list-item-active {
+	border-color: var(--color-border-focus);
+	background-color: var(--color-elevated);
+}
+
+.fp-rep-list-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.45rem;
+}
+
+.fp-rep-list-title {
+	font-size: 0.86rem;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.fp-rep-list-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	font-size: 0.75rem;
+	color: var(--color-ink-secondary);
+}
+
+.fp-rep-mini-progress {
+	width: 100%;
+	height: 4px;
+	border-radius: 999px;
+	overflow: hidden;
+	display: block;
+}
+
+.fp-rep-header-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem;
+}
+
+.fp-rep-line-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.fp-rep-line-select {
+	width: auto;
+	min-width: 13rem;
+}
+
+.fp-rep-kpi-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	gap: 0.65rem;
+}
+
+.fp-rep-kpi-card {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	padding: 0.75rem 0.85rem;
+	border-radius: 0.55rem;
+	border: 1px solid var(--color-border-subtle);
+	background-color: var(--color-canvas);
+}
+
+.fp-rep-kpi-val {
+	font-size: 1.2rem;
+	color: var(--color-ink-primary);
+}
+
+.fp-rep-bar-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	width: 100%;
+}
+
+.fp-rep-bar-compact {
+	gap: 0;
+}
+
+.fp-rep-bar-svg {
+	width: 100%;
+	height: 16px;
+	border-radius: 0.35rem;
+	overflow: hidden;
+	display: block;
+	border: 1px solid var(--color-border-subtle);
+}
+
+.fp-rep-bar-svg-compact {
+	height: 12px;
+	min-width: 7rem;
+}
+
+.fp-rep-bar-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem 0.85rem;
+	align-items: center;
+}
+
+.fp-rep-legend-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	font-size: 0.8rem;
+}
+
+.fp-rep-legend-val {
+	color: var(--color-ink-primary);
+	font-weight: 600;
+}
+
+.fp-rep-bar-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.fp-rep-bar-cell {
+	min-width: 8.5rem;
+}
+
+.fp-rep-filter-bar {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+	gap: 0.65rem;
+}
+
+.fp-rep-table-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem;
+}
+
+.fp-table-scroll {
+	width: 100%;
+	overflow-x: auto;
+	border-radius: 0.5rem;
+	border: 1px solid var(--color-border-subtle);
+	background-color: var(--color-canvas);
+}
+
+.fp-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.82rem;
+	color: var(--color-ink-primary);
+}
+
+.fp-table th,
+.fp-table td {
+	padding: 0.5rem 0.65rem;
+	border-bottom: 1px solid var(--color-border-subtle);
+	text-align: left;
+	white-space: nowrap;
+}
+
+.fp-table th.num,
+.fp-table td.num {
+	text-align: right;
+}
+
+.fp-table thead th {
+	background-color: var(--color-elevated);
+	color: var(--color-ink-secondary);
+	font-weight: 600;
+	font-size: 0.76rem;
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+}
+
+.fp-table tbody tr:hover {
+	background-color: var(--color-hover);
+}
+
+.fp-th-sort {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-transform: inherit;
+	letter-spacing: inherit;
+	cursor: pointer;
+	padding: 0;
+}
+
+.fp-th-sort:hover {
+	color: var(--color-ink-primary);
+	text-decoration: underline;
+}
+
+.fp-rep-board-chips {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+}
+
+.fp-card-chip {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 1.7rem;
+	padding: 0.1rem 0.3rem;
+	border-radius: 0.28rem;
+	background-color: var(--color-card-face);
+	border: 1px solid var(--color-card-border);
+	font-family: var(--font-mono);
+	font-weight: 700;
+	font-size: 0.78rem;
+	line-height: 1.25;
+}
+
+.fp-rep-subset-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+	gap: 0.65rem;
+}
+
+.fp-rep-subset-card {
+	display: flex;
+	flex-direction: column;
+	gap: 0.3rem;
+	padding: 0.75rem 0.85rem;
+	border-radius: 0.55rem;
+	border: 1px solid var(--color-border-subtle);
+	background-color: var(--color-canvas);
+	color: var(--color-ink-primary);
+	text-align: left;
+	cursor: pointer;
+}
+
+.fp-rep-subset-card:hover {
+	border-color: var(--color-border-strong);
+	background-color: var(--color-hover);
+}
+
+.fp-rep-subset-card-active {
+	border-color: var(--color-border-focus);
+	background-color: var(--color-elevated);
+}
+
+.fp-rep-grid-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem;
+}
+
+.fp-rep-hand-readout {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem 0.7rem;
+	font-size: 0.82rem;
+	padding: 0.4rem 0.65rem;
+	border-radius: 0.45rem;
+	background-color: var(--color-canvas);
+	border: 1px solid var(--color-border-subtle);
+}
+
+.fp-rep-compare-pickers {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+	gap: 0.65rem;
+	align-items: end;
+}
+
+.fp-rep-swap-btn {
+	align-self: end;
+	justify-self: start;
+}
+
+.fp-rep-compare-bars {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+	gap: 0.75rem;
+}
+
+.fp-rep-texture-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+	gap: 0.85rem;
+}
+
+.fp-rep-sweep-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+}
+
+.fp-rep-winner-row {
+	background-color: var(--color-elevated);
+}
+
+.fp-kv-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	margin: 0;
+}
+
+.fp-kv-list > div {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding-bottom: 0.35rem;
+	border-bottom: 1px solid var(--color-border-subtle);
+	font-size: 0.84rem;
+}
+
+.fp-kv-list dt {
+	color: var(--color-ink-secondary);
+}
+
+.fp-kv-list dd {
+	margin: 0;
+	color: var(--color-ink-primary);
+	font-weight: 600;
+}
+
+.fp-setup-sticky {
+	position: sticky;
+	top: 1rem;
+}
+
+.fp-status-running {
+	border-color: var(--color-accent);
+	color: var(--color-accent-hover);
+}
+
+.fp-status-completed {
+	border-color: var(--color-ev-positive);
+	color: var(--color-ev-positive);
+}
+
+.fp-status-paused,
+.fp-status-queued {
+	border-color: var(--color-warn);
+	color: var(--color-warn);
+}
+
+.fp-status-failed,
+.fp-status-cancelled {
+	border-color: var(--color-ev-negative);
+	color: var(--color-ev-negative);
+}
+
+@media (max-width: 960px) {
+	.fp-rep-layout {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.fp-setup-sticky {
+		position: static;
+	}
+}

@@ -6,6 +6,7 @@ import type {
 	ActionView,
 	AdminOverviewResponse,
 	AdminUserRow,
+	AggregateReportView,
 	ApiErrorBody,
 	ApiErrorResponse,
 	AuthMeResponse,
@@ -13,6 +14,7 @@ import type {
 	BlockerImpactView,
 	CheckoutResponse,
 	ConfigResponse,
+	CreateReportRequest,
 	DrillSpotView,
 	ExploitRequest,
 	ExploitResponse,
@@ -24,11 +26,19 @@ import type {
 	LockFitResponse,
 	NodeAnalysisView,
 	NodeSnapshot,
+	PatchReportRequest,
 	PatchSolutionRequest,
 	Player,
 	PortalResponse,
 	PreflightRequest,
 	PreflightResponse,
+	ReportDetail,
+	ReportEvent,
+	ReportListResponse,
+	ReportPreflightRequest,
+	ReportPreflightResponse,
+	ReportStatus,
+	ReportSummary,
 	ResolvedLineView,
 	ResumeRequest,
 	RunoutMatrix,
@@ -37,6 +47,7 @@ import type {
 	SolutionSummary,
 	SolveRequest,
 	Street,
+	SubsetsResponse,
 	UpdateUserAccessRequest
 } from './api-types.ts';
 
@@ -463,6 +474,153 @@ export function subscribeJobEvents(eventsUrl: string, handlers: JobEventHandlers
 			if (!payload) return;
 			handlers.onEvent(payload);
 			if (kind === 'completed' || kind === 'cancelled' || kind === 'failed') {
+				close();
+			}
+		});
+	}
+
+	es.onerror = (err) => {
+		if (!closed && handlers.onError) {
+			handlers.onError(err);
+		}
+	};
+
+	return close;
+}
+
+// =============================================================================
+// Aggregate Flop Reports API (`P4.1` / `P4.2`)
+// =============================================================================
+
+export function getReportSubsets(signal?: AbortSignal): Promise<SubsetsResponse> {
+	return apiGet<SubsetsResponse>('/api/v1/reports/subsets', signal);
+}
+
+export function postReportPreflight(
+	req: ReportPreflightRequest,
+	signal?: AbortSignal
+): Promise<ReportPreflightResponse> {
+	return apiSend<ReportPreflightResponse>('POST', '/api/v1/reports/preflight', req, signal);
+}
+
+export function postReport(req: CreateReportRequest): Promise<ReportSummary> {
+	return apiSend<ReportSummary>('POST', '/api/v1/reports', req);
+}
+
+export interface ListReportsParams {
+	status?: ReportStatus | '';
+	limit?: number;
+	offset?: number;
+}
+
+export function listReports(
+	params: ListReportsParams = {},
+	signal?: AbortSignal
+): Promise<ReportListResponse> {
+	const qs = new URLSearchParams();
+	if (params.status) qs.set('status', params.status);
+	if (params.limit !== undefined) qs.set('limit', String(params.limit));
+	if (params.offset !== undefined) qs.set('offset', String(params.offset));
+	const query = qs.toString();
+	return apiGet<ReportListResponse>(query ? `/api/v1/reports?${query}` : '/api/v1/reports', signal);
+}
+
+export function getReport(id: string, signal?: AbortSignal): Promise<ReportDetail> {
+	return apiGet<ReportDetail>(`/api/v1/reports/${encodeURIComponent(id)}`, signal);
+}
+
+export function getReportAggregate(
+	id: string,
+	line = '',
+	signal?: AbortSignal
+): Promise<AggregateReportView> {
+	const qs = line ? `?line=${encodeURIComponent(line)}` : '';
+	return apiGet<AggregateReportView>(
+		`/api/v1/reports/${encodeURIComponent(id)}/aggregate${qs}`,
+		signal
+	);
+}
+
+export function pauseReport(id: string): Promise<ReportSummary> {
+	return apiSend<ReportSummary>('POST', `/api/v1/reports/${encodeURIComponent(id)}/pause`);
+}
+
+export function resumeReport(id: string): Promise<ReportSummary> {
+	return apiSend<ReportSummary>('POST', `/api/v1/reports/${encodeURIComponent(id)}/resume`);
+}
+
+export function cancelReport(id: string): Promise<ReportSummary> {
+	return apiSend<ReportSummary>('POST', `/api/v1/reports/${encodeURIComponent(id)}/cancel`);
+}
+
+export function patchReport(id: string, req: PatchReportRequest): Promise<ReportSummary> {
+	return apiSend<ReportSummary>('PATCH', `/api/v1/reports/${encodeURIComponent(id)}`, req);
+}
+
+export function deleteReport(id: string): Promise<void> {
+	return apiSend<void>('DELETE', `/api/v1/reports/${encodeURIComponent(id)}`);
+}
+
+export interface ReportEventHandlers {
+	onEvent: (event: ReportEvent) => void;
+	onError?: (err: Event) => void;
+}
+
+const REPORT_SSE_EVENTS = [
+	'snapshot',
+	'started',
+	'flop_started',
+	'flop_progress',
+	'flop_completed',
+	'flop_failed',
+	'paused',
+	'resumed',
+	'completed',
+	'cancelled',
+	'failed'
+] as const;
+
+/**
+ * Opens an EventSource for `/api/v1/reports/:id/events`, dispatches typed report
+ * lifecycle and per-flop progress events, closes automatically on terminal states,
+ * and returns an idempotent teardown callback.
+ */
+export function subscribeReportEvents(
+	eventsUrl: string,
+	handlers: ReportEventHandlers
+): () => void {
+	const es = new EventSource(eventsUrl, { withCredentials: true });
+	let closed = false;
+
+	const close = () => {
+		if (!closed) {
+			closed = true;
+			es.close();
+		}
+	};
+
+	const parseData = (ev: MessageEvent<string>): ReportEvent | null => {
+		try {
+			return JSON.parse(ev.data) as ReportEvent;
+		} catch {
+			return null;
+		}
+	};
+
+	for (const kind of REPORT_SSE_EVENTS) {
+		es.addEventListener(kind, (ev) => {
+			const payload = parseData(ev as MessageEvent<string>);
+			if (!payload) return;
+			handlers.onEvent(payload);
+			if (
+				kind === 'completed' ||
+				kind === 'cancelled' ||
+				kind === 'failed' ||
+				(payload.type === 'snapshot' &&
+					(payload.status === 'completed' ||
+						payload.status === 'cancelled' ||
+						payload.status === 'failed'))
+			) {
 				close();
 			}
 		});

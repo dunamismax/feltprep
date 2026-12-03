@@ -13,6 +13,7 @@
 	const homeHref = resolve('/');
 	const setupHref = resolve('/setup');
 	const compareHref = resolve('/compare');
+	const reportsHref = resolve('/reports');
 	const trainHref = resolve('/train');
 	const libraryHref = resolve('/library');
 	const pricingHref = resolve('/pricing');
@@ -27,6 +28,7 @@
 		page.url.pathname === '/' ||
 			page.url.pathname.startsWith('/setup') ||
 			page.url.pathname.startsWith('/compare') ||
+			page.url.pathname.startsWith('/reports') ||
 			page.url.pathname.startsWith('/train')
 	);
 	const pillStatus = $derived.by(() => {
@@ -68,6 +70,13 @@
 				aria-current={page.url.pathname.startsWith('/compare') ? 'page' : undefined}
 			>
 				Compare
+			</a>
+			<a
+				class="fp-nav-link"
+				href={reportsHref}
+				aria-current={page.url.pathname.startsWith('/reports') ? 'page' : undefined}
+			>
+				Reports
 			</a>
 			<a
 				class="fp-nav-link"

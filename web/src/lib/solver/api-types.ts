@@ -821,3 +821,336 @@ export interface DrillSpotView {
 	eligible_combos: number;
 	seed: number;
 }
+
+// =============================================================================
+// Aggregate Flop Reports (`P4.1` / `P4.2`)
+// =============================================================================
+
+export type ReportSubsetId = '25' | '47' | '95' | '184' | '1755' | 'custom';
+export type SuitTexture = 'monotone' | 'two_tone' | 'rainbow';
+export type PairingTexture = 'unpaired' | 'paired' | 'trips';
+export type Connectedness = 'connected' | 'disconnected';
+export type ReportStatus = 'queued' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed';
+export type ReportFlopStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export interface FlopTexture {
+	high_card_rank: number;
+	high_card: string;
+	high_card_group: string;
+	suit_texture: SuitTexture;
+	pairing: PairingTexture;
+	connectedness: Connectedness;
+}
+
+export interface WeightedFlop {
+	flop: [number, number, number];
+	board: string;
+	weight: number;
+	probability: number;
+	texture: FlopTexture;
+}
+
+export interface SubsetMeta {
+	id: Exclude<ReportSubsetId, 'custom'>;
+	label: string;
+	description: string;
+	count: number;
+	total_weight: number;
+	measured_max_holdout_equity_err_pp: number;
+	measured_holdout_ev_err_pct_pot: number;
+	suit_distribution_pct: [number, number, number];
+	pairing_distribution_pct: [number, number, number];
+	connected_pct: number;
+}
+
+export interface SubsetsResponse {
+	subsets: SubsetMeta[];
+}
+
+export interface ReportPreflightRequest {
+	config: SolveConfig;
+	subset: ReportSubsetId;
+	custom_flops?: string[];
+	storage?: StorageMode;
+	save_solutions?: boolean;
+	lines?: string[];
+}
+
+export interface ReportPreflightResponse {
+	subset: string;
+	total_flops: number;
+	total_weight: number;
+	metric: ConvergenceMetric;
+	payoff_unit: PayoffUnit;
+	storage: StorageMode;
+	save_solutions: boolean;
+	stats: TreeStats;
+	admission_bytes: number;
+	admission_bytes_f32: number;
+	admission_bytes_i16: number;
+	memory_budget_bytes: number;
+	fits: boolean;
+	verdict: 'fits' | 'fits_i16_only' | 'too_large';
+	message: string;
+	estimated_seconds_per_flop: number;
+	estimated_total_seconds: number;
+	estimated_disk_bytes: number;
+	available_lines: string[];
+	lines: string[];
+}
+
+export interface CreateReportRequest {
+	config: SolveConfig;
+	subset: ReportSubsetId;
+	custom_flops?: string[];
+	storage?: StorageMode;
+	save_solutions?: boolean;
+	lines?: string[];
+	title?: string | null;
+	notes?: string | null;
+}
+
+export interface PatchReportRequest {
+	title?: string;
+	notes?: string;
+}
+
+export interface ReportLiveProgress {
+	flop_index: number | null;
+	board: string | null;
+	iteration: number | null;
+	exploitability_pct_of_pot: number | null;
+	completed_flops: number;
+	failed_flops: number;
+	total_flops: number;
+	eta_seconds: number | null;
+	summary: string;
+}
+
+export interface ReportSummary {
+	id: string;
+	title: string;
+	notes: string;
+	status: ReportStatus;
+	subset_id: string;
+	storage: StorageMode;
+	payoff_unit: PayoffUnit;
+	metric: ConvergenceMetric;
+	save_solutions: boolean;
+	lines: string[];
+	total_flops: number;
+	completed_flops: number;
+	failed_flops: number;
+	estimated_flop_bytes: number;
+	estimated_total_seconds: number;
+	elapsed_ms: number;
+	eta_seconds: number | null;
+	live: ReportLiveProgress | null;
+	error: string | null;
+	created_at: string;
+	started_at: string | null;
+	paused_at: string | null;
+	finished_at: string | null;
+	updated_at: string;
+	events_url: string;
+}
+
+export interface ReportListResponse {
+	items: ReportSummary[];
+	total: number;
+	limit: number;
+	offset: number;
+}
+
+export interface ReportFlopSummary {
+	flop_index: number;
+	board: string;
+	weight: number;
+	high_card: string;
+	suit_texture: SuitTexture;
+	pairing: PairingTexture;
+	connectedness: Connectedness;
+	status: ReportFlopStatus;
+	iterations: number;
+	exploitability_chips: number | null;
+	exploitability_pct_of_pot: number | null;
+	wall_seconds: number | null;
+	solution_id: string | null;
+	error: string | null;
+}
+
+export interface ReportDetail extends ReportSummary {
+	config: SolveConfig;
+	flops: ReportFlopSummary[];
+}
+
+export interface AggregateActionSummary {
+	code: string;
+	label: string;
+	kind: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin' | string;
+	percent: number | null;
+	frequency: number;
+}
+
+export interface AggregateFlopRow {
+	flop_index: number;
+	board: string;
+	weight: number;
+	normalized_weight: number;
+	reach_fraction: number;
+	effective_weight: number;
+	texture: FlopTexture;
+	node_id: number;
+	solution_id: string | null;
+	iterations: number;
+	exploitability_pct_of_pot: number;
+	wall_seconds: number | null;
+	actions: AggregateActionSummary[];
+	oop_ev: number | null;
+	ip_ev: number | null;
+	oop_equity: number | null;
+	ip_equity: number | null;
+	oop_eqr: number | null;
+	ip_eqr: number | null;
+}
+
+export interface AggregateGroupRow {
+	key: string;
+	label: string;
+	flop_count: number;
+	total_weight: number;
+	weight_share: number;
+	actions: AggregateActionSummary[];
+	oop_ev: number | null;
+	ip_ev: number | null;
+	oop_equity: number | null;
+	ip_equity: number | null;
+	oop_eqr: number | null;
+	ip_eqr: number | null;
+}
+
+export interface AggregateHandClassRow {
+	cell: number;
+	row: number;
+	col: number;
+	label: string;
+	flop_count: number;
+	weight_mass: number;
+	ev: number | null;
+	equity: number | null;
+	eqr: number | null;
+	action_freqs: number[];
+}
+
+export interface AggregateReportView {
+	line: string;
+	player: Player;
+	payoff_unit: PayoffUnit;
+	pot: number;
+	completed_flops: number;
+	completed_weight: number;
+	total_subset_weight: number;
+	coverage_pct: number;
+	avg_exploitability_pct_of_pot: number;
+	actions: AggregateActionSummary[];
+	oop_ev: number | null;
+	ip_ev: number | null;
+	oop_equity: number | null;
+	ip_equity: number | null;
+	oop_eqr: number | null;
+	ip_eqr: number | null;
+	flops: AggregateFlopRow[];
+	by_high_card: AggregateGroupRow[];
+	by_suit_texture: AggregateGroupRow[];
+	by_pairing: AggregateGroupRow[];
+	by_connectedness: AggregateGroupRow[];
+	by_hand_class: AggregateHandClassRow[];
+}
+
+export type ReportEvent =
+	| {
+			type: 'snapshot';
+			status: ReportStatus;
+			completed_flops: number;
+			failed_flops: number;
+			total_flops: number;
+			elapsed_ms: number;
+			live: ReportLiveProgress | null;
+	  }
+	| {
+			type: 'started';
+			started_at: string;
+	  }
+	| {
+			type: 'flop_started';
+			flop_index: number;
+			board: string;
+			completed_flops: number;
+			total_flops: number;
+			eta_seconds: number | null;
+			summary: string;
+	  }
+	| {
+			type: 'flop_progress';
+			flop_index: number;
+			board: string;
+			iteration: number;
+			exploitability_pct_of_pot: number;
+			completed_flops: number;
+			total_flops: number;
+			eta_seconds: number | null;
+			summary: string;
+	  }
+	| {
+			type: 'flop_completed';
+			flop_index: number;
+			board: string;
+			completed_flops: number;
+			total_flops: number;
+			iterations: number;
+			exploitability_pct_of_pot: number;
+			wall_seconds: number;
+			solution_id: string | null;
+			eta_seconds: number | null;
+			summary: string;
+	  }
+	| {
+			type: 'flop_failed';
+			flop_index: number;
+			board: string;
+			error: string;
+			completed_flops: number;
+			failed_flops: number;
+			total_flops: number;
+	  }
+	| {
+			type: 'paused';
+			paused_at: string;
+			completed_flops: number;
+			total_flops: number;
+	  }
+	| {
+			type: 'resumed';
+			resumed_at: string;
+			completed_flops: number;
+			total_flops: number;
+	  }
+	| {
+			type: 'completed';
+			finished_at: string;
+			completed_flops: number;
+			failed_flops: number;
+			total_flops: number;
+			elapsed_ms: number;
+	  }
+	| {
+			type: 'cancelled';
+			finished_at: string;
+			completed_flops: number;
+			total_flops: number;
+	  }
+	| {
+			type: 'failed';
+			error: string;
+			finished_at: string;
+	  };

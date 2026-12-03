@@ -64,12 +64,18 @@ test.describe('Live production checks (feltprep.com)', () => {
 		expect(healthJson.schema).toBe('ok');
 		expect(healthJson.mode).toBe('hosted');
 
-		// Hosted mode strictly forbids unauthenticated server solves (D-14)
+		// Hosted mode strictly forbids unauthenticated server solves & reports (D-14)
 		const solveResp = await request.post('/api/v1/solves', {
 			headers: { Origin: new URL(baseURL || 'https://feltprep.com').origin },
 			data: { config: {} }
 		});
 		expect(solveResp.status()).toBe(401);
+
+		const reportResp = await request.post('/api/v1/reports', {
+			headers: { Origin: new URL(baseURL || 'https://feltprep.com').origin },
+			data: { subset: '25', config: {} }
+		});
+		expect(reportResp.status()).toBe(401);
 
 		// Google OAuth start redirects cleanly to Google with PKCE S256
 		const oauthResp = await request.get('/api/v1/auth/google/start', { maxRedirects: 0 });
@@ -78,10 +84,23 @@ test.describe('Live production checks (feltprep.com)', () => {
 		expect(oauthLocation).toContain('https://accounts.google.com/o/oauth2/v2/auth');
 		expect(oauthLocation).toContain('code_challenge_method=S256');
 
-		for (const route of ['/setup', '/compare', '/train', '/library', '/pricing', '/style']) {
+		for (const route of [
+			'/setup',
+			'/compare',
+			'/reports',
+			'/train',
+			'/library',
+			'/pricing',
+			'/style'
+		]) {
 			const res = await page.goto(route, { waitUntil: 'networkidle' });
 			expect(res?.status(), `${route} status`).toBe(200);
 		}
+
+		// Reports page serves public canonical subset catalog cleanly without auth
+		await page.goto('/reports', { waitUntil: 'networkidle' });
+		await expect(page.getByTestId('public-subset-catalog')).toBeVisible();
+		await expect(page.getByText('47 Flops (Standard)')).toBeVisible();
 
 		// Practice Trainer deals & grades a real hand publicly on featured turn spot
 		await page.goto('/train', { waitUntil: 'networkidle' });

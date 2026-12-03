@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.5` partial)
+
+**2026-12-02 · Started `P3.5` Practice / Trainer Drill Mode: landed pure-Rust reach-weighted drill sampler & exact EV grader (`engine/src/query.rs`).**
+- **Engine (`engine/src/query.rs`):** Added `DrillGrade` (`Best`/`Good`/`Inaccuracy`/`Mistake`/`Blunder` by EV loss `%` of pot), `grade_ev_loss_pct_of_pot`, `DrillFilter`, `DrillActionOption`, `DrillSpotView`, and `SolutionView::drill_spot` supporting both specific-node `combo_ev_weights` sampling and full-tree equilibrium forward playouts with Hero seat, street, node, `close_only` (`ev_gap <= 3% pot` or `max_freq <= 85%`), pinned exact combo (`AhKd`/`KdAh`), repeat-exclusion, and strict zero-compatible-opponent-mass filtering (never returns `NaN` EVs).
+- **Verification:** Passed `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --release --workspace --locked` (179/179 engine tests including `drill_grade_tiers_match_pot_pct_thresholds` and `drill_spot_samples_weighted_combos_filters_and_grades_exact_evs`, 19 server unit tests, 7 CLI tests).
+- **Stopped cleanly on user stop request (no deploy needed yet):** Next session picks up directly at `server/` (`GET /api/v1/solutions/{id}/drill`, `docs/api.md`, `server/tests/api.rs`) followed by `/train` Svelte 5 UI (`web/src/routes/train/+page.svelte`, `web/src/lib/solver/trainer.ts`, `?combo=` Workbench deep-link, Playwright E2E, and live deploy).
+
 ### `P4.1` archived from BUILD.md on 2026-12-02
 
 - [x] **P4.1 · Canonical flop subsets and crash-resumable Aggregate Report Runner** · Depends on: P2.5
