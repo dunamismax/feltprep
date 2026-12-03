@@ -14,6 +14,23 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Phase 3 closed & archived from BUILD.md on 2026-12-02 (`P3.5` + Phase 3 exit criteria)
+
+## Phase 3 · Best-in-class study tools
+
+**Goal:** Elevate FeltPrep from a clean single-spot solver into the finest postflop study studio available — tactile range painting, effortless node locking with instant max-exploit previews, side-by-side comparisons, hand-category/equity/blocker analytics, and interactive training drills.
+
+**Exit criteria**
+- [x] Every step below (`P3.1`–`P3.5`) is ticked. (`P3.1`–`P3.4` archived earlier in this file.)
+- [x] All study tools are backed by unit tests (Rust + Vitest) and Playwright E2E coverage, verified live on `https://feltprep.com`.
+
+- [x] **P3.5 · Practice / Trainer Drill Mode** · Depends on: P2.5
+  - [x] Add a **Train** mode built over any featured or saved solution: deals real reach-weighted combos from the tree (with filters for Hero seat, specific street/node, "Close decisions only", or a pinned exact combo like `AhKd`).
+  - [x] Grade every user decision against the engine's exact action EVs (`Best`, `Good`, `Inaccuracy`, `Mistake`, `Blunder` tiers by EV loss % of pot), track session accuracy & total EV loss, show immediate feedback with full combo frequencies + EVs, and offer a 1-click **"Open in Workbench"** link on any reviewed hand.
+  Evidence (2026-12-02): Added `SolutionView::drill_spot` & `DrillGrade` (`engine/src/query.rs`, requiring `>= 2` actions in tree-walk playouts and strictly excluding zero-compatible-mass combos), `GET /api/v1/solutions/{id}/drill` (`server/src/routes/solutions.rs`, `Cache-Control: no-store`, documented in `docs/api.md`, PostgreSQL + cross-user isolation tests in `server/tests/api.rs`), pure trainer logic (`web/src/lib/solver/trainer.ts` + `trainer.spec.ts`), `/train` Svelte 5 studio UI (`web/src/routes/train/+page.svelte` with interactive node picker, 4-color felt, action hotkeys `1`–`9` / `Space`, exact EV-loss breakdown, SVG frequency & grade bars, live scoreboard + history), and `?combo=` deep-link support in Workbench (`+page.svelte`) plus Train links from Workbench & Library. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 230/230 Rust workspace release tests with PostgreSQL 18, 41/41 Vitest, strict CSP static build (0 svelte-check errors), and 41/41 Chromium desktop+phone Playwright E2E tests (`e2e/trainer.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations).
+  CI: green (`47003663971`, 5-browser E2E + Rust PG 18 + Web strict CSP).
+  Deployed: Live at `https://feltprep.com` (`9f8f1c2`, `deploy/smoke.sh https://feltprep.com` ok, `feltprep-api.service` active `9M` RSS, `15/15` 5-browser `pnpm e2e:live` green including `/train`, `/drill` `200`, sibling sites `200`).
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.4`)
 
 **2026-12-02 · Built Hand-Category Breakdown, Range-vs-Range Equity Distribution & EQR Scatter, and Blocker Impact Inspector (`P3.4`).**

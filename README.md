@@ -38,7 +38,7 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 
 ## Status and roadmap
 
-**Live at [feltprep.com](https://feltprep.com) with Google OAuth and Stripe Live Mode billing; Phase 3 study studio nearly complete (`P3.1`–`P3.4` live, `P3.5` Trainer next).** Built on a clean snapshot of `ucsandman/postflop`’s audited Rust engine (`5fc7ee3`) with `MatthewPDingle/GTOpen` (`5983432`) under [`reference/gtopen/`](reference/gtopen/) as an independent cross-check oracle.
+**Live at [feltprep.com](https://feltprep.com) with Google OAuth, Stripe Live Mode billing, and the complete Phase 3 study studio (`P3.1`–`P3.5` live; Phase 4 Aggregate Flop Reports next).** Built on a clean snapshot of `ucsandman/postflop`’s audited Rust engine (`5fc7ee3`) with `MatthewPDingle/GTOpen` (`5983432`) under [`reference/gtopen/`](reference/gtopen/) as an independent cross-check oracle.
 
 [BUILD.md](BUILD.md) tracks every open step and acceptance criterion starting at **Now**, and [docs/roadmap.md](docs/roadmap.md) explains why the phases come in this order.
 
@@ -47,8 +47,8 @@ FeltPrep is an **MIT-licensed** heads-up no-limit Texas hold’em postflop solve
 | 0 | Baseline, measurements, and repository foundation: upstream seed, river/turn/flop benchmarks, server-ready engine APIs + `.fpsol`, CI, SvelteKit 3 + Svelte 5 + design kit | Done (`P0.1`–`P0.4`) |
 | 1 | Rust API server (`feltprep-api`), auth & storage: Axum + PostgreSQL 18, memory preflight, async solve queue + SSE exploitability streaming + cancel, `.fpsol` storage & LRU cache, Sign in with Google OAuth + hosted subscription & super-admin guard | Done (`P1.1`–`P1.4`) |
 | 2 | First complete workflow, live launch at `feltprep.com` & Stripe billing: Study Workbench, one-screen Custom Setup, Save/Reopen Library + Sign-in UI, River/Turn/Flop E2E, live `hosted` deploy on `ubuntu-vm`, Stripe Live Mode subscriptions & portal | Live (`P2.1`–`P2.4` archived; `P2.5`–`P2.6` live) |
-| 3 | Best-in-class study tools: Studio Range Editor, interactive Node Locking + instant Max-Exploit BR, Side-by-Side Compare + ChipEV vs ICM, Hand Categories / Equity / Blockers, Trainer | **In progress** (`P3.1`–`P3.4` live & archived; `P3.5` Trainer next) |
-| 4 | Aggregate flop reports: canonical subsets (25/47/95/184/1,755 flops), crash-resumable batch runner, texture & hand-class grouping, report comparison, best-size sweep | Planned |
+| 3 | Best-in-class study tools: Studio Range Editor, interactive Node Locking + instant Max-Exploit BR, Side-by-Side Compare + ChipEV vs ICM, Hand Categories / Equity / Blockers, Practice Trainer | Done (`P3.1`–`P3.5` live & archived) |
+| 4 | Aggregate flop reports: canonical subsets (25/47/95/184/1,755 flops), crash-resumable batch runner, texture & hand-class grouping, report comparison, best-size sweep | **Next** (`P4.1`–`P4.2`) |
 | 5 | Engine optimization & GTOpen cross-checks: automated cross-check harness, parallel BR & hot-path speedups, suit isomorphism in CFR, PCFR+/CFR+ & `i16` benchmarks | Planned |
 | 6 | Operations hardening, Docker Compose self-hosting kit, backup/restore drills, load check, security & WCAG 2.2 AA audit, and `v1.0.0` release | Planned |
 | 7 | Post-1.0 research (evaluated by measurement): GPU acceleration spike, Preflop Lab, 3-way postflop beta, Restricted Nash Response, hand-history importer, RiverMind Poker engine integration (`P7.6`) | Post-1.0 |
