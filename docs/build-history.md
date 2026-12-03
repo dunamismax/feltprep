@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P4.1`)
+
+**2026-12-02 · Completed `P4.1` Canonical weighted flop subsets (`25`/`47`/`95`/`184`/`1,755`) and crash-resumable PostgreSQL `AggregateReportRunner`.**
+- **Canonical subsets & engine analytics (`engine/src/subsets.rs`, `engine/src/report.rs`, `engine/examples/generate_subsets.rs`, `docs/engine.md`):** Constructed deterministic MIT-licensed quadrature subsets (`25`/`47`/`95`/`184` plus all `1,755` canonical flops, weights summing to `22,100.0`) with `FlopTexture` classification; verified out-of-sample 7-card range equity (`0.021`–`0.075 pp` error) and 1,755-flop Nash EV (`0.094%`–`1.290% pot` error), plus `discover_flop_lines`, `combo_ev_weights`-exact `extract_flop_metrics`, and Bayes-weighted `aggregate_flop_reports` across Flop / High Card / Texture / 169 Hand Classes.
+- **PostgreSQL 18 schema & crash-resumable runner (`server/migrations/0006_aggregate_reports.sql`, `server/src/reports.rs`, `server/src/jobs.rs`, `server/src/main.rs`):** Added `reports` and `report_flops` tables, shared `JobManager::acquire_compute_slot` so multi-flop solving never exceeds `FELTPREP_MAX_SOLVE_MEM_MB` or overlaps interactive solves, immediate per-flop metrics + optional `.fpsol` drill-down persistence, Pause/Cancel/Resume, and `reconcile_and_resume()` on boot (skipped in `FELTPREP_CANDIDATE=1`).
+- **HTTP/SSE API, verification & live deploy (`server/src/routes/reports.rs`, `server/src/security.rs`, `docs/api.md`, `server/tests/api.rs`):** Added `/api/v1/reports/{subsets,preflight,,{id},{id}/aggregate,{id}/events,{id}/pause,{id}/resume,{id}/cancel}` with formatted SSE summaries (`flop 18/47 · As Kd 7h · 0.27% pot · ETA …`), Compute rate limiting, and strict hosted auth/`user_id` isolation. Verified `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 240/240 Rust workspace release tests with PostgreSQL 18, green 5-browser CI (`47019788510`), and live deploy `1e99303` on `https://feltprep.com` (`0006_aggregate_reports.sql` applied, `feltprep-api.service` `8.6M` RSS, `deploy/smoke.sh` ok, `/api/v1/reports/subsets` `200`, unauthenticated `POST /api/v1/reports` `401`, sibling sites `200`), then archived `P4.1`. Next: **`P4.2` · Aggregate Flop Reports UI, Texture Grouping, Report Comparison, and Best-Size Sweep**.
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.5`)
 
 **2026-12-02 · Completed `P3.5` Practice / Trainer Drill Mode (`GET /api/v1/solutions/{id}/drill`, `/train` Svelte 5 Studio, and Workbench `?combo=` deep-links).**

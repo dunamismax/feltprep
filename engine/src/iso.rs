@@ -30,7 +30,35 @@ use std::collections::HashMap;
 use crate::cards::{make_card, rank, suit, Card};
 
 /// Suit permutation that changes nothing.
-const IDENTITY: [u8; 4] = [0, 1, 2, 3];
+pub const IDENTITY: [u8; 4] = [0, 1, 2, 3];
+
+/// All 24 suit permutations of `S_4` in lexicographic order; index `0` is [`IDENTITY`].
+pub const ALL_SUIT_PERMS: [[u8; 4]; 24] = [
+    [0, 1, 2, 3],
+    [0, 1, 3, 2],
+    [0, 2, 1, 3],
+    [0, 2, 3, 1],
+    [0, 3, 1, 2],
+    [0, 3, 2, 1],
+    [1, 0, 2, 3],
+    [1, 0, 3, 2],
+    [1, 2, 0, 3],
+    [1, 2, 3, 0],
+    [1, 3, 0, 2],
+    [1, 3, 2, 0],
+    [2, 0, 1, 3],
+    [2, 0, 3, 1],
+    [2, 1, 0, 3],
+    [2, 1, 3, 0],
+    [2, 3, 0, 1],
+    [2, 3, 1, 0],
+    [3, 0, 1, 2],
+    [3, 0, 2, 1],
+    [3, 1, 0, 2],
+    [3, 1, 2, 0],
+    [3, 2, 0, 1],
+    [3, 2, 1, 0],
+];
 
 /// Display key of a card: rank descending, then suit ascending.
 /// `Ac` = 0, `Ad` = 1, `Ah` = 2, `As` = 3, `Kc` = 4, ... `2s` = 51.
@@ -44,6 +72,52 @@ fn order_key(c: Card) -> u8 {
 #[inline(always)]
 pub fn apply_suit_perm(c: Card, perm: &[u8; 4]) -> Card {
     make_card(rank(c), perm[suit(c) as usize])
+}
+
+/// Inverse of a suit permutation (`inv[perm[s]] == s`).
+#[inline(always)]
+pub fn invert_suit_perm(perm: &[u8; 4]) -> [u8; 4] {
+    let mut inv = [0u8; 4];
+    for (s, &dst) in perm.iter().enumerate() {
+        inv[dst as usize] = s as u8;
+    }
+    inv
+}
+
+/// Composes two suit permutations: `compose(outer, inner)[s] == outer[inner[s]]`.
+#[inline(always)]
+pub fn compose_suit_perms(outer: &[u8; 4], inner: &[u8; 4]) -> [u8; 4] {
+    [outer[inner[0] as usize], outer[inner[1] as usize], outer[inner[2] as usize], outer[inner[3] as usize]]
+}
+
+/// Index (`0..24`) of `perm` in [`ALL_SUIT_PERMS`].
+#[inline]
+pub fn suit_perm_index(perm: &[u8; 4]) -> u8 {
+    ALL_SUIT_PERMS.iter().position(|p| p == perm).expect("valid suit permutation") as u8
+}
+
+/// Applies `perm` to every card bit in a 52-bit card bitmask.
+#[inline]
+pub fn apply_suit_perm_mask(mut mask: u64, perm: &[u8; 4]) -> u64 {
+    let mut out = 0u64;
+    while mask != 0 {
+        let c = mask.trailing_zeros() as Card;
+        mask &= mask - 1;
+        out |= 1u64 << apply_suit_perm(c, perm);
+    }
+    out
+}
+
+/// Applies `perm` to an unordered two-card hand, returning `(lo, hi)` canonical order.
+#[inline(always)]
+pub fn apply_suit_perm_hand(h: (Card, Card), perm: &[u8; 4]) -> (Card, Card) {
+    let a = apply_suit_perm(h.0, perm);
+    let b = apply_suit_perm(h.1, perm);
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// A flop equivalence class: its canonical representative and how many of the

@@ -135,7 +135,8 @@ use crate::cards::{self, Card, NUM_CARDS};
 use crate::config::SolveConfig;
 use crate::game::{ChanceEdge, Game, NodeInfo};
 use crate::icm;
-use crate::range::Range;
+use crate::iso;
+use crate::range::{self, Range};
 use crate::terminal::{self, Hand, SortedRanks};
 use crate::tree::{GameTree, Node, NodeKind, Terminal as TreeTerminal, NO_CHILD};
 
@@ -170,6 +171,12 @@ struct ChanceData {
     /// `(dealt card, child node)`, ascending by card.
     outcomes: Vec<(Card, u32)>,
     weight: f32,
+    /// Indices into `outcomes` that are canonical orbit representatives (empty when suit
+    /// isomorphism is inactive).
+    canon_outcomes: Vec<u16>,
+    /// Parallel to `outcomes`: `(rep_idx_in_canon_outcomes, expand_map_idx)` into
+    /// `NlheGame::iso_expand_maps` (empty when suit isomorphism is inactive).
+    outcome_expand: Vec<(u16, u32)>,
 }
 
 #[derive(Debug)]
@@ -272,6 +279,21 @@ pub struct NlheGame {
     lock_at: Vec<u32>,
     /// `(node, frozen strategy)` per `cfg.locks` entry, in config order.
     locks: Vec<(u32, Vec<f32>)>,
+    /// Order of the active root suit-symmetry group (`1` when suit isomorphism is off or
+    /// the spot has no non-trivial suit symmetry).
+    symmetry_order: usize,
+    /// When `symmetry_order > 1`: canonical source node per node (`canon_node[n] == n`
+    /// for canonical nodes). Empty when suit isomorphism is inactive.
+    canon_node: Vec<u32>,
+    /// Parallel to `canon_node`: index into `iso_mirror_maps` for non-canonical decision
+    /// nodes, or [`NONE`]. Empty when suit isomorphism is inactive.
+    node_mirror_map: Vec<u32>,
+    /// Shared combo-slot permutation maps `dst_slot -> canon_slot`, indexed by
+    /// `node_mirror_map[node]` and `player`.
+    iso_mirror_maps: Vec<[Vec<u32>; 2]>,
+    /// Shared chance-outcome expansion maps `rep_child_slot -> parent_slot`, indexed by
+    /// `ChanceData::outcome_expand[k].1` and `hero`.
+    iso_expand_maps: Vec<[Vec<u32>; 2]>,
 }
 
 /// `"random"` (any case) means the full 1326-combo range; anything else is standard
@@ -291,8 +313,17 @@ fn hand_mask(h: Hand) -> u64 {
 
 impl NlheGame {
     /// Parses the board and both ranges, builds the tree, and precomputes every table
-    /// the CFR iteration reads.
+    /// the CFR iteration reads (with exact suit isomorphism enabled whenever the board
+    /// and both ranges share suit symmetry and no locks are set).
     pub fn new(cfg: &SolveConfig) -> Result<NlheGame, String> {
+        Self::new_with_iso(cfg, true)
+    }
+
+    /// Like [`NlheGame::new`], with explicit control over exact suit-isomorphism folding.
+    ///
+    /// Passing `use_isomorphism = false` keeps every chance branch unfolded and allocates
+    /// full per-node solver storage — useful for equivalence tests and benchmarks.
+    pub fn new_with_iso(cfg: &SolveConfig, use_isomorphism: bool) -> Result<NlheGame, String> {
         cfg.validate()?;
         let board = cfg.board_cards()?;
         let root_mask = cards::mask_of(&board);
@@ -377,7 +408,13 @@ impl NlheGame {
                     // same number at two different depths, so terminals above and below a
                     // chance node end up on different scales. See
                     // `one_compatible_pair_accumulates_exactly_one_unit_of_runout_mass`.
-                    chance.push(ChanceData { board: b, weight: 1.0 / (outcomes.len() - 4) as f32, outcomes });
+                    chance.push(ChanceData {
+                        board: b,
+                        weight: 1.0 / (outcomes.len() - 4) as f32,
+                        outcomes,
+                        canon_outcomes: Vec::new(),
+                        outcome_expand: Vec::new(),
+                    });
                 }
                 NodeKind::Terminal(t) => {
                     info[idx as usize] = NodeInfo::Terminal;
@@ -483,6 +520,47 @@ impl NlheGame {
             }
         }
 
+        // --- exact suit-isomorphism folding ----------------------------------------
+        // Active only when requested, unlocked, and the tree actually contains chance
+        // nodes with a non-trivial root suit-symmetry group fixing the board set and both
+        // players' exact combo weights.
+        let root_perms = if use_isomorphism && cfg.locks.is_empty() && !chance.is_empty() {
+            Self::root_symmetry_perms(root_mask, &root_hands, &root_weights)
+        } else {
+            vec![0u8]
+        };
+        let symmetry_order = root_perms.len();
+        let mut canon_node = Vec::new();
+        let mut node_mirror_map = Vec::new();
+        let mut iso_mirror_maps = Vec::new();
+        let mut iso_expand_maps = Vec::new();
+
+        if symmetry_order > 1 {
+            let board_masks_u64: Vec<u64> = boards.iter().map(|bd| cards::mask_of(&bd.board)).collect();
+            canon_node = vec![NONE; n];
+            node_mirror_map = vec![NONE; n];
+            let mut mirror_cache: HashMap<(u32, u32, u8), u32> = HashMap::new();
+            let mut expand_cache: HashMap<(u32, Card, u8), u32> = HashMap::new();
+            let mut slot_cache: HashMap<(u32, usize), Vec<u32>> = HashMap::new();
+
+            let mut ctx = IsoBuildCtx {
+                tree: &tree,
+                boards: &boards,
+                board_masks: &board_masks_u64,
+                node_board: &node_board,
+                node_aux: &node_aux,
+                chance: &mut chance,
+                canon_node: &mut canon_node,
+                node_mirror_map: &mut node_mirror_map,
+                iso_mirror_maps: &mut iso_mirror_maps,
+                iso_expand_maps: &mut iso_expand_maps,
+                mirror_cache: &mut mirror_cache,
+                expand_cache: &mut expand_cache,
+                slot_cache: &mut slot_cache,
+            };
+            ctx.assign(tree.root(), tree.root(), 0, &root_perms);
+        }
+
         Ok(NlheGame {
             cfg: cfg.clone(),
             tree,
@@ -498,7 +576,47 @@ impl NlheGame {
             icm,
             lock_at,
             locks,
+            symmetry_order,
+            canon_node,
+            node_mirror_map,
+            iso_mirror_maps,
+            iso_expand_maps,
         })
+    }
+
+    /// Suit permutations (`0..24` indices into [`iso::ALL_SUIT_PERMS`]) that fix the
+    /// root board as a set and preserve both players' root combo weights identically.
+    fn root_symmetry_perms(root_mask: u64, root_hands: &[Vec<Hand>; 2], root_weights: &[Vec<f32>; 2]) -> Vec<u8> {
+        let mut weight_table = [[0.0f32; range::NUM_COMBOS]; 2];
+        for p in 0..2 {
+            for (&h, &w) in root_hands[p].iter().zip(&root_weights[p]) {
+                weight_table[p][range::combo_index(h.0, h.1)] = w;
+            }
+        }
+        let mut perms = Vec::new();
+        for (p_idx, perm) in iso::ALL_SUIT_PERMS.iter().enumerate() {
+            if iso::apply_suit_perm_mask(root_mask, perm) != root_mask {
+                continue;
+            }
+            let mut ok = true;
+            for p in 0..2 {
+                for (&h, &w) in root_hands[p].iter().zip(&root_weights[p]) {
+                    let ph = iso::apply_suit_perm_hand(h, perm);
+                    if weight_table[p][range::combo_index(ph.0, ph.1)] != w {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if ok {
+                perms.push(p_idx as u8);
+            }
+        }
+        debug_assert!(!perms.is_empty() && perms[0] == 0, "identity must always be in root symmetry group");
+        perms
     }
 
     /// Terminal payoffs. See the module docs for both derivations.
@@ -613,14 +731,33 @@ impl NlheGame {
         self.boards.len()
     }
 
-    /// Bytes held by the shared chance maps. The naive per-chance-node alternative costs
-    /// this times the number of chance nodes sharing each board.
+    /// Order of the active root suit-symmetry group (`1` when suit isomorphism is off or
+    /// the spot has no non-trivial suit symmetry; `2` on two-tone flops; `6` on monotone
+    /// flops with suit-symmetric ranges).
+    pub fn symmetry_group_order(&self) -> usize {
+        self.symmetry_order
+    }
+
+    /// True when exact suit-isomorphism folding is active for this game.
+    pub fn is_isomorphic(&self) -> bool {
+        self.symmetry_order > 1
+    }
+
+    /// Bytes held by the shared chance maps (including suit-isomorphism permutation maps
+    /// when active). The naive per-chance-node alternative costs this times the number of
+    /// chance nodes sharing each board.
     pub fn chance_map_bytes(&self) -> usize {
-        self.maps
+        let base: usize = self
+            .maps
             .values()
             .flat_map(|v| v.iter())
             .map(|m| (m.0[0].len() + m.0[1].len()) * std::mem::size_of::<u32>())
-            .sum()
+            .sum();
+        let iso_exp: usize =
+            self.iso_expand_maps.iter().map(|m| (m[0].len() + m[1].len()) * std::mem::size_of::<u32>()).sum();
+        let iso_mir: usize =
+            self.iso_mirror_maps.iter().map(|m| (m[0].len() + m[1].len()) * std::mem::size_of::<u32>()).sum();
+        base + iso_exp + iso_mir
     }
 
     /// Opponent reach mass compatible with each of `hero`'s live combos at `node`.
@@ -979,6 +1116,250 @@ impl Game for NlheGame {
         match *self.lock_at.get(node as usize)? {
             NONE => None,
             i => Some(&self.locks[i as usize].1),
+        }
+    }
+
+    fn is_canonical_node(&self, node: u32) -> bool {
+        self.canon_node.is_empty() || self.canon_node[node as usize] == node
+    }
+
+    fn canonical_mirror(&self, node: u32) -> Option<(u32, &[u32])> {
+        if self.canon_node.is_empty() {
+            return None;
+        }
+        let canon = self.canon_node[node as usize];
+        if canon == node {
+            return None;
+        }
+        let map_idx = self.node_mirror_map[node as usize] as usize;
+        let player = match self.info[node as usize] {
+            NodeInfo::Decision { player, .. } => player as usize,
+            other => panic!("canonical_mirror on non-decision node {node}: {other:?}"),
+        };
+        Some((canon, &self.iso_mirror_maps[map_idx][player]))
+    }
+
+    fn chance_canonical_count(&self, node: u32) -> usize {
+        let c = &self.chance[self.node_aux[node as usize] as usize];
+        if c.canon_outcomes.is_empty() {
+            c.outcomes.len()
+        } else {
+            c.canon_outcomes.len()
+        }
+    }
+
+    fn chance_canonical_outcome(&self, node: u32, rep: usize) -> ChanceEdge<'_> {
+        let c = &self.chance[self.node_aux[node as usize] as usize];
+        let k = if c.canon_outcomes.is_empty() { rep } else { c.canon_outcomes[rep] as usize };
+        let (card, child) = c.outcomes[k];
+        let m = &self.maps[&c.board][card as usize];
+        ChanceEdge { child, weight: c.weight, parent_of_child: [&m.0[0], &m.0[1]] }
+    }
+
+    fn chance_outcome_expand(&self, node: u32, outcome: usize, hero: u8) -> (usize, &[u32]) {
+        let c = &self.chance[self.node_aux[node as usize] as usize];
+        if c.outcome_expand.is_empty() {
+            let (card, _) = c.outcomes[outcome];
+            let m = &self.maps[&c.board][card as usize];
+            (outcome, &m.0[hero as usize])
+        } else {
+            let (rep_idx, map_idx) = c.outcome_expand[outcome];
+            (rep_idx as usize, &self.iso_expand_maps[map_idx as usize][hero as usize])
+        }
+    }
+}
+
+/// Top-down builder context assigning canonical node representatives, suit-permutation
+/// mirror maps, and chance-orbit expansion maps across the tree.
+struct IsoBuildCtx<'a> {
+    tree: &'a GameTree,
+    boards: &'a [BoardData],
+    board_masks: &'a [u64],
+    node_board: &'a [u32],
+    node_aux: &'a [u32],
+    chance: &'a mut [ChanceData],
+    canon_node: &'a mut [u32],
+    node_mirror_map: &'a mut [u32],
+    iso_mirror_maps: &'a mut Vec<[Vec<u32>; 2]>,
+    iso_expand_maps: &'a mut Vec<[Vec<u32>; 2]>,
+    mirror_cache: &'a mut HashMap<(u32, u32, u8), u32>,
+    expand_cache: &'a mut HashMap<(u32, Card, u8), u32>,
+    slot_cache: &'a mut HashMap<(u32, usize), Vec<u32>>,
+}
+
+impl IsoBuildCtx<'_> {
+    fn slot_table(&mut self, board_id: u32, player: usize) -> &[u32] {
+        let boards = self.boards;
+        self.slot_cache.entry((board_id, player)).or_insert_with(|| {
+            let mut tbl = vec![NONE; range::NUM_COMBOS];
+            for (slot, &cidx) in boards[board_id as usize].indices[player].iter().enumerate() {
+                tbl[cidx as usize] = slot as u32;
+            }
+            tbl
+        })
+    }
+
+    fn get_or_build_mirror_map(&mut self, b_dst: u32, b_src: u32, perm_idx: u8) -> u32 {
+        if let Some(&id) = self.mirror_cache.get(&(b_dst, b_src, perm_idx)) {
+            return id;
+        }
+        let perm = &iso::ALL_SUIT_PERMS[perm_idx as usize];
+        let mut pair: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        for (p, dst_vec) in pair.iter_mut().enumerate() {
+            let dst_hands = &self.boards[b_dst as usize].hands[p];
+            let src_slots = self.slot_table(b_src, p);
+            let mut v = Vec::with_capacity(dst_hands.len());
+            for &h in dst_hands {
+                let ph = iso::apply_suit_perm_hand(h, perm);
+                let slot = src_slots[range::combo_index(ph.0, ph.1)];
+                debug_assert!(slot != NONE, "permuted combo missing from canonical board");
+                v.push(slot);
+            }
+            *dst_vec = v;
+        }
+        let id = self.iso_mirror_maps.len() as u32;
+        self.iso_mirror_maps.push(pair);
+        self.mirror_cache.insert((b_dst, b_src, perm_idx), id);
+        id
+    }
+
+    fn get_or_build_expand_map(&mut self, b_par: u32, rep_child_board: u32, rep_card: Card, perm_idx: u8) -> u32 {
+        if let Some(&id) = self.expand_cache.get(&(b_par, rep_card, perm_idx)) {
+            return id;
+        }
+        let p_inv = iso::invert_suit_perm(&iso::ALL_SUIT_PERMS[perm_idx as usize]);
+        let mut pair: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        for (p, dst_vec) in pair.iter_mut().enumerate() {
+            let rep_hands = &self.boards[rep_child_board as usize].hands[p];
+            let par_slots = self.slot_table(b_par, p);
+            let mut v = Vec::with_capacity(rep_hands.len());
+            for &h in rep_hands {
+                let orig = iso::apply_suit_perm_hand(h, &p_inv);
+                let slot = par_slots[range::combo_index(orig.0, orig.1)];
+                debug_assert!(slot != NONE, "inverse-permuted combo missing from parent board");
+                v.push(slot);
+            }
+            *dst_vec = v;
+        }
+        let id = self.iso_expand_maps.len() as u32;
+        self.iso_expand_maps.push(pair);
+        self.expand_cache.insert((b_par, rep_card, perm_idx), id);
+        id
+    }
+
+    /// Finds `(rep_card, perm_idx)` in `stab` minimizing `apply_suit_perm(card, perm)`.
+    /// Ties break by smallest `perm_idx`, so a card already minimal gets `0` (`IDENTITY`).
+    fn orbit_rep(card: Card, stab: &[u8]) -> (Card, u8) {
+        let mut best_card = card;
+        let mut best_perm = 0u8;
+        for &p_idx in stab {
+            let pc = iso::apply_suit_perm(card, &iso::ALL_SUIT_PERMS[p_idx as usize]);
+            if pc < best_card {
+                best_card = pc;
+                best_perm = p_idx;
+            }
+        }
+        (best_card, best_perm)
+    }
+
+    fn stabilize(stab: &[u8], board_mask: u64) -> Vec<u8> {
+        stab.iter()
+            .copied()
+            .filter(|&p_idx| iso::apply_suit_perm_mask(board_mask, &iso::ALL_SUIT_PERMS[p_idx as usize]) == board_mask)
+            .collect()
+    }
+
+    fn assign(&mut self, dst: u32, src: u32, perm_idx: u8, stab_src: &[u8]) {
+        self.canon_node[dst as usize] = src;
+        match &self.tree.node(dst).kind {
+            NodeKind::Decision { actions: dst_acts, .. } => {
+                if dst == src {
+                    for a in dst_acts {
+                        self.assign(a.child, a.child, 0, stab_src);
+                    }
+                } else {
+                    let b_dst = self.node_board[dst as usize];
+                    let b_src = self.node_board[src as usize];
+                    let map_id = self.get_or_build_mirror_map(b_dst, b_src, perm_idx);
+                    self.node_mirror_map[dst as usize] = map_id;
+                    let NodeKind::Decision { actions: src_acts, .. } = &self.tree.node(src).kind else {
+                        unreachable!("canonical source of a decision node must be a decision node");
+                    };
+                    debug_assert_eq!(dst_acts.len(), src_acts.len());
+                    for (da, sa) in dst_acts.iter().zip(src_acts) {
+                        self.assign(da.child, sa.child, perm_idx, stab_src);
+                    }
+                }
+            }
+            NodeKind::Chance { .. } => {
+                if dst == src {
+                    let c_idx = self.node_aux[dst as usize] as usize;
+                    let b_par = self.chance[c_idx].board;
+                    let par_mask = self.board_masks[b_par as usize];
+                    let outcomes = self.chance[c_idx].outcomes.clone();
+
+                    // Partition live outcomes into orbits under `stab_src`.
+                    let mut card_to_rep_pos = [u16::MAX; NUM_CARDS];
+                    let mut card_to_child = [NONE; NUM_CARDS];
+                    let mut canon_outcomes = Vec::new();
+                    for (k, &(card, child)) in outcomes.iter().enumerate() {
+                        card_to_child[card as usize] = child;
+                        let (rep_card, _) = Self::orbit_rep(card, stab_src);
+                        if rep_card == card {
+                            card_to_rep_pos[card as usize] = canon_outcomes.len() as u16;
+                            canon_outcomes.push(k as u16);
+                        }
+                    }
+
+                    let mut outcome_expand = Vec::with_capacity(outcomes.len());
+                    let mut next_calls: Vec<(u32, u32, u8, Card)> = Vec::with_capacity(outcomes.len());
+                    for &(card, child) in &outcomes {
+                        let (rep_card, p_to_rep) = Self::orbit_rep(card, stab_src);
+                        let rep_pos = card_to_rep_pos[rep_card as usize];
+                        let rep_child = card_to_child[rep_card as usize];
+                        let rep_child_board = self.node_board[rep_child as usize];
+                        let map_id = self.get_or_build_expand_map(b_par, rep_child_board, rep_card, p_to_rep);
+                        outcome_expand.push((rep_pos, map_id));
+                        next_calls.push((child, rep_child, p_to_rep, rep_card));
+                    }
+
+                    // Store orbit tables only when folding actually reduces outcomes.
+                    if canon_outcomes.len() < outcomes.len() {
+                        self.chance[c_idx].canon_outcomes = canon_outcomes;
+                        self.chance[c_idx].outcome_expand = outcome_expand;
+                    }
+
+                    for (child, rep_child, p_to_rep, rep_card) in next_calls {
+                        let next_stab = Self::stabilize(stab_src, par_mask | cards::card_mask(rep_card));
+                        if child == rep_child {
+                            self.assign(child, child, 0, &next_stab);
+                        } else {
+                            self.assign(child, rep_child, p_to_rep, &next_stab);
+                        }
+                    }
+                } else {
+                    let dst_c_idx = self.node_aux[dst as usize] as usize;
+                    let src_c_idx = self.node_aux[src as usize] as usize;
+                    let src_par_mask = self.board_masks[self.chance[src_c_idx].board as usize];
+                    let mut src_child_of = [NONE; NUM_CARDS];
+                    for &(c, ch) in &self.chance[src_c_idx].outcomes {
+                        src_child_of[c as usize] = ch;
+                    }
+                    let dst_outcomes = self.chance[dst_c_idx].outcomes.clone();
+                    let cur_perm = iso::ALL_SUIT_PERMS[perm_idx as usize];
+                    for (c_dst, dst_child) in dst_outcomes {
+                        let c_mid = iso::apply_suit_perm(c_dst, &cur_perm);
+                        let (rep_c, p2) = Self::orbit_rep(c_mid, stab_src);
+                        let src_rep_child = src_child_of[rep_c as usize];
+                        debug_assert!(src_rep_child != NONE, "canonical chance child missing");
+                        let composed = iso::compose_suit_perms(&iso::ALL_SUIT_PERMS[p2 as usize], &cur_perm);
+                        let next_perm_idx = iso::suit_perm_index(&composed);
+                        let next_stab = Self::stabilize(stab_src, src_par_mask | cards::card_mask(rep_c));
+                        self.assign(dst_child, src_rep_child, next_perm_idx, &next_stab);
+                    }
+                }
+            }
+            NodeKind::Terminal(_) => {}
         }
     }
 }
@@ -2319,5 +2700,156 @@ mod tests {
         let e = g.chance_outcome(turn_chance, 0);
         assert_eq!(g.board_at(e.child).len(), 4);
         assert_eq!(g.combo_count(e.child, 0), e.parent_of_child[0].len());
+    }
+
+    #[test]
+    fn suit_isomorphism_matches_non_isomorphic_solver() {
+        let make_cfg = |board: &str| {
+            let mut cfg = SolveConfig {
+                board: board.to_string(),
+                oop_range: "TT+,AQs+".to_string(),
+                ip_range: "JJ+,AQs+".to_string(),
+                effective_stack: 40.0,
+                starting_pot: 6.0,
+                raise_cap: 0,
+                ..SolveConfig::default()
+            };
+            for p in [0u8, 1] {
+                let s = if p == 0 { &mut cfg.sizings.oop } else { &mut cfg.sizings.ip };
+                s.flop.bet = Sizings::new(&[50.0], false);
+                s.turn.bet = Sizings::new(&[75.0], false);
+                s.river.bet = Sizings::new(&[75.0], false);
+            }
+            cfg
+        };
+
+        for (tag, board, want_order) in [
+            ("two-tone flop", "Qs Jh 2h", 2usize),
+            ("monotone flop", "Qs Js 2s", 6usize),
+            ("paired rainbow flop", "Qs Qh 2d", 2usize),
+            ("rainbow unpaired flop", "Qs Jh 2d", 1usize),
+        ] {
+            let cfg = make_cfg(board);
+            let params = DcfrParams::from_config(&cfg);
+            let g_iso = NlheGame::new_with_iso(&cfg, true).expect("iso game");
+            let g_raw = NlheGame::new_with_iso(&cfg, false).expect("raw game");
+            assert_eq!(g_iso.symmetry_group_order(), want_order, "{tag}: unexpected symmetry order");
+            assert_eq!(g_raw.symmetry_group_order(), 1, "{tag}: raw game must have order 1");
+
+            let mut s_iso = Solver::new(g_iso);
+            let mut s_raw = Solver::new(g_raw);
+            if want_order > 1 {
+                assert!(
+                    s_iso.storage_bytes() < s_raw.storage_bytes(),
+                    "{tag}: iso storage {} should be strictly smaller than raw {}",
+                    s_iso.storage_bytes(),
+                    s_raw.storage_bytes()
+                );
+            }
+            s_iso.run(150, &params, 0, |_, _, _| {});
+            s_raw.run(150, &params, 0, |_, _, _| {});
+
+            let e_iso = s_iso.exploitability();
+            let e_raw = s_raw.exploitability();
+            let e_cross = br::exploitability(s_raw.game(), &s_iso.average());
+            let (ev0_iso, ev0_raw) = (s_iso.expected_value(0), s_raw.expected_value(0));
+            let (ev1_iso, ev1_raw) = (s_iso.expected_value(1), s_raw.expected_value(1));
+
+            let root_iso = s_iso.average_strategy(0);
+            let root_raw = s_raw.average_strategy(0);
+            let nh0 = s_raw.game().combo_count(0, 0);
+            let na0 = root_iso.len() / nh0;
+            let w0 = s_raw.game().root_weights(0);
+            let w0_sum: f64 = w0.iter().map(|&w| w as f64).sum();
+            let mut max_root_freq_diff = 0.0f64;
+            for a in 0..na0 {
+                let fa: f64 =
+                    w0.iter().enumerate().map(|(i, &w)| w as f64 * root_iso[a * nh0 + i] as f64).sum::<f64>() / w0_sum;
+                let fb: f64 =
+                    w0.iter().enumerate().map(|(i, &w)| w as f64 * root_raw[a * nh0 + i] as f64).sum::<f64>() / w0_sum;
+                max_root_freq_diff = max_root_freq_diff.max((fa - fb).abs());
+            }
+
+            let mut max_combo_ev_diff = 0.0f32;
+            let mut sum_combo_ev_diff = 0.0f64;
+            let mut n_combo_ev = 0usize;
+            for hero in 0..2u8 {
+                let ce_iso = s_iso.game().root_combo_evs(hero, &s_iso.average());
+                let ce_raw = s_raw.game().root_combo_evs(hero, &s_raw.average());
+                assert_eq!(ce_iso.len(), ce_raw.len());
+                for (&a, &b) in ce_iso.iter().zip(&ce_raw) {
+                    let d = (a - b).abs();
+                    max_combo_ev_diff = max_combo_ev_diff.max(d);
+                    sum_combo_ev_diff += d as f64;
+                    n_combo_ev += 1;
+                }
+            }
+            let mean_combo_ev_diff = sum_combo_ev_diff / n_combo_ev as f64;
+
+            println!(
+                "{tag} (|G|={want_order}): storage {:.2} vs {:.2} MiB ({:.2}x) | EV0 {ev0_iso:.6}/{ev0_raw:.6} | expl iso={:.6} cross={:.6} raw={:.6} | root dFreq={max_root_freq_diff:.5} | mean/maxComboEvDiff={mean_combo_ev_diff:.5}/{max_combo_ev_diff:.5}",
+                s_iso.storage_bytes() as f64 / 1_048_576.0,
+                s_raw.storage_bytes() as f64 / 1_048_576.0,
+                s_raw.storage_bytes() as f64 / s_iso.storage_bytes() as f64,
+                e_iso.chips,
+                e_cross.chips,
+                e_raw.chips,
+            );
+            // Folded BR on iso game MUST match unfolded BR on the mirrored iso profile
+            // to float precision (~1e-5), proving exact mirroring across every runout node.
+            assert!(
+                (e_iso.chips - e_cross.chips).abs() < 1e-5,
+                "{tag}: folded BR ({}) vs unfolded BR on iso profile ({})",
+                e_iso.chips,
+                e_cross.chips
+            );
+            assert!((ev0_iso - ev0_raw).abs() < 2e-3, "{tag}: EV0 diff {} vs {}", ev0_iso, ev0_raw);
+            assert!((ev1_iso - ev1_raw).abs() < 2e-3, "{tag}: EV1 diff {} vs {}", ev1_iso, ev1_raw);
+            assert!(max_root_freq_diff < 5e-3, "{tag}: root freq diff {max_root_freq_diff}");
+            assert!(mean_combo_ev_diff < 3e-3, "{tag}: mean combo EV diff {mean_combo_ev_diff}");
+            assert!(max_combo_ev_diff < 2.5e-2, "{tag}: max combo EV diff {max_combo_ev_diff}");
+            if want_order == 1 {
+                assert_eq!(ev0_iso.to_bits(), ev0_raw.to_bits());
+                assert_eq!(e_iso.chips.to_bits(), e_raw.chips.to_bits());
+                assert_eq!(root_iso, root_raw);
+            }
+        }
+    }
+
+    #[test]
+    fn suit_isomorphism_disables_cleanly_on_asymmetric_ranges_and_locks() {
+        let mut cfg = SolveConfig {
+            board: "Qs Js 2s".to_string(),
+            oop_range: "AhKh,AA".to_string(),
+            ip_range: "QQ+,AKs".to_string(),
+            effective_stack: 40.0,
+            starting_pot: 6.0,
+            raise_cap: 0,
+            ..SolveConfig::default()
+        };
+        cfg.sizings.oop.flop.bet = Sizings::new(&[50.0], false);
+        cfg.sizings.ip.flop.bet = Sizings::new(&[50.0], false);
+
+        // `AhKh` breaks h-symmetry with c/d, leaving only {id, c <-> d} (order 2).
+        let g_partial = NlheGame::new(&cfg).expect("builds");
+        assert_eq!(g_partial.symmetry_group_order(), 2);
+
+        // Adding `AcKc` without `AdKd` leaves only identity (order 1).
+        cfg.oop_range = "AhKh,AcKc:0.5,AA".to_string();
+        let g_asym = NlheGame::new(&cfg).expect("builds");
+        assert_eq!(g_asym.symmetry_group_order(), 1);
+        assert!(!g_asym.is_isomorphic());
+
+        // Symmetric monotone spot with a lock disables isomorphism cleanly.
+        cfg.oop_range = "AA,KK".to_string();
+        cfg.locks = vec![crate::config::NodeLock {
+            line: String::new(),
+            player: 0,
+            freqs: Some(vec![0.5, 0.5]),
+            strategy: None,
+        }];
+        let g_locked = NlheGame::new(&cfg).expect("builds");
+        assert_eq!(g_locked.symmetry_group_order(), 1);
+        assert!(!g_locked.is_isomorphic());
     }
 }

@@ -134,6 +134,32 @@ Same-session before/after comparison on 2026-12-02 (`nice -n 19`, `f32`, `4` thr
 | `turn-srp` | `1,591.0 ms` → **`997.1 ms`** | `893.0 ms` | `14.7 / 16.0 MiB` | **PASS** (`dEV 0.0002`, `r = 1.00000`) |
 | `flop-small` | `7,596.2 ms` → **`3,493.5 ms`** | `3,878.6 ms` | `96.4 / 102.0 MiB` | **PASS** (`dEV 0.0001`, `r = 1.00000`) |
 
+## Exact suit isomorphism inside the postflop CFR tree (`P5.3`)
+
+Same-session comparison on 2026-12-02 (`nice -n 19`, `f32`, `4` threads, `--report-every 25`, `--no-early-stop`, Apple M5, load `10.6–11.2`). `NlheGame` computes the root suit-symmetry group `G_0 ⊆ S_4` fixing the root board set and both players' exact combo weights (disabling cleanly on asymmetric suit-specific ranges or node locks), folds chance-node orbits at every chance depth (`Stab(B)`), allocates zero `regrets`/`strat_sum` storage for non-canonical mirror nodes, and synthesizes mirrored strategies on demand via exact combo-suit permutation maps (`Game::canonical_mirror`) so `.fpsol`, JSON export, `SolutionView`, and `fingerprint.rs` (7/7 parallel & sequential) all remain seamless.
+
+### Non-isomorphic (`--no-iso`) vs Suit-isomorphic (default)
+
+| Spot (`f32`, 4 threads) | `\|G_0\|` | Mode | Storage arrays | Peak RSS | Wall / CFR / BR (ms) | ms/iter (CFR) | Final expl. (% pot) | Root EV OOP | Savings (Wall / Storage) |
+| --- | ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| `flop-small` (two-tone `Qs Jh 2h`, 200 it) | `2` | `--no-iso` | `60.14 MiB` | `96.47 MiB` | `4,205.6 / 4,051.4 / 154.1` | `20.257` | `0.1460%` | `-0.627610` | — |
+| `flop-small` (two-tone `Qs Jh 2h`, 200 it) | `2` | **iso** | **`36.62 MiB`** | **`82.12 MiB`** | **`2,580.0 / 2,491.9 / 88.1`** | **`12.459`** | **`0.1166%`** | `-0.627532` | **1.63× wall · 1.64× storage** |
+| `flop-monotone` (`Qs Js 2s`, 200 it) | `6` | `--no-iso` | `60.14 MiB` | `96.59 MiB` | `4,676.0 / 4,525.9 / 150.1` | `22.630` | `0.1247%` | `-0.728660` | — |
+| `flop-monotone` (`Qs Js 2s`, 200 it) | `6` | **iso** | **`17.37 MiB`** | **`60.70 MiB`** | **`1,573.0 / 1,515.8 / 57.2`** | **`7.579`** | **`0.1156%`** | `-0.728664` | **2.97× wall · 3.46× storage** |
+| `flop-rainbow` (`Qs Jh 2d`, 200 it) | `1` | `--no-iso` | `60.14 MiB` | `96.42 MiB` | `4,133.3 / 3,994.5 / 138.8` | `19.973` | `0.1398%` | `-0.671736` | — |
+| `flop-rainbow` (`Qs Jh 2d`, 200 it) | `1` | **iso** | `60.14 MiB` | `96.44 MiB` | `4,453.5 / 4,302.1 / 151.4` | `21.511` | `0.1398%` | `-0.671736` | `1.00×` (bit-exact fallback) |
+| `flop-srp` (two-tone `Qs Jh 2h`, 100 it) | `2` | `P5.1` baseline | `1,338.05 MiB` | `1,492.56 MiB` | `76,457.4 / 69,240.5 / 7,216.9` | `692.405` | `1.9360%` | `-0.751796` | — |
+| `flop-srp` (two-tone `Qs Jh 2h`, 100 it) | `2` | `P5.2` (no-iso) | `1,338.05 MiB` | `1,504.66 MiB` | `44,931.0 / 43,457.4 / 1,473.6` | `434.574` | `1.9360%` | `-0.751796` | `1.70×` wall vs `P5.1` |
+| `flop-srp` (two-tone `Qs Jh 2h`, 100 it) | `2` | **`P5.3` (iso)** | **`814.24 MiB`** | **`999.39 MiB`** | **`28,807.8 / 27,775.4 / 1,032.3`** | **`277.754`** | `1.9476%` | `-0.751730` | **2.65× wall vs `P5.1` · 1.64× storage (`-505 MiB` RSS)** |
+
+### Head-to-head vs GTOpen with suit isomorphism (`SOLVER_ISO=1`, DCFR `f32`, 4 threads, `0.20%` NashConv target)
+
+| Spot | FeltPrep wall / Peak RSS | GTOpen (`iso=on`) wall / Peak RSS | EV OOP (FP / GT, Δ) | Root max Δfreq | Combo EV `r` (OOP / IP) | Status |
+| --- | --- | --- | --- | ---: | --- | --- |
+| `flop-small` (two-tone) | **`2,218.4 ms` / `82.1 MiB`** | `2,452.5 ms` / `84.0 MiB` | `-0.6279 / -0.6277` (`0.0001`) | `0.0019` | `1.00000 / 1.00000` | **PASS** |
+| `flop-monotone` | **`968.0 ms` / `60.6 MiB`** | `1,138.2 ms` / `71.0 MiB` | `-0.7290 / -0.7290` (`0.0000`) | `0.0027` | `1.00000 / 1.00000` | **PASS** |
+| `flop-rainbow` | **`3,805.3 ms` / `96.4 MiB`** | `4,647.0 ms` / `103.0 MiB` | `-0.6719 / -0.6717` (`0.0002`) | `0.0004` | `1.00000 / 1.00000` | **PASS** |
+
 ## Reproduction commands
 
 ```sh

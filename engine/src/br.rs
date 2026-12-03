@@ -327,10 +327,11 @@ impl<G: Game + Sync, P: StrategyProfile> Br<'_, G, P> {
                         rec.extend(local_policy);
                     }
                 } else {
-                    let results: Vec<Vec<f32>> = (0..num_outcomes)
+                    let num_canon = g.chance_canonical_count(node);
+                    let results: Vec<Vec<f32>> = (0..num_canon)
                         .into_par_iter()
-                        .map_init(Scratch::new, |sc, k| {
-                            let edge = g.chance_outcome(node, k);
+                        .map_init(Scratch::new, |sc, rep| {
+                            let edge = g.chance_canonical_outcome(node, rep);
                             let map_h = edge.parent_of_child[hero as usize];
                             let map_o = edge.parent_of_child[(1 - hero) as usize];
                             let (chn, con) = (map_h.len(), map_o.len());
@@ -359,8 +360,9 @@ impl<G: Game + Sync, P: StrategyProfile> Br<'_, G, P> {
                     // bit-identical to the sequential chance loop across any thread count.
                     self.scratch.zero(out, hn);
                     let out_slice = &mut self.scratch.buf[out..out + hn];
-                    for (k, vals) in results.iter().enumerate() {
-                        let map_h = g.chance_outcome(node, k).parent_of_child[hero as usize];
+                    for k in 0..num_outcomes {
+                        let (rep_idx, map_h) = g.chance_outcome_expand(node, k, hero);
+                        let vals = &results[rep_idx];
                         for (t, &p) in map_h.iter().enumerate() {
                             out_slice[p as usize] += vals[t];
                         }
@@ -368,29 +370,67 @@ impl<G: Game + Sync, P: StrategyProfile> Br<'_, G, P> {
                 }
             }
             NodeInfo::Chance { num_outcomes } => {
-                self.scratch.zero(out, hn);
-                for k in 0..num_outcomes {
-                    let edge = g.chance_outcome(node, k);
-                    let map_h = edge.parent_of_child[hero as usize];
-                    let map_o = edge.parent_of_child[(1 - hero) as usize];
-                    let (chn, con) = (map_h.len(), map_o.len());
-                    let save = self.scratch.top;
-                    let co = self.scratch.alloc(con);
-                    let cout = self.scratch.alloc(chn);
-                    let (lo, hi) = self.scratch.buf.split_at_mut(co);
-                    let opp_src = &lo[o_off..o_off + on];
-                    let co_dst = &mut hi[..con];
-                    for (t, &p) in map_o.iter().enumerate() {
-                        co_dst[t] = opp_src[p as usize] * edge.weight;
+                let num_canon = g.chance_canonical_count(node);
+                if self.record.is_some() || num_canon == num_outcomes {
+                    self.scratch.zero(out, hn);
+                    for k in 0..num_outcomes {
+                        let edge = g.chance_outcome(node, k);
+                        let map_h = edge.parent_of_child[hero as usize];
+                        let map_o = edge.parent_of_child[(1 - hero) as usize];
+                        let (chn, con) = (map_h.len(), map_o.len());
+                        let save = self.scratch.top;
+                        let co = self.scratch.alloc(con);
+                        let cout = self.scratch.alloc(chn);
+                        let (lo, hi) = self.scratch.buf.split_at_mut(co);
+                        let opp_src = &lo[o_off..o_off + on];
+                        let co_dst = &mut hi[..con];
+                        for (t, &p) in map_o.iter().enumerate() {
+                            co_dst[t] = opp_src[p as usize] * edge.weight;
+                        }
+                        self.walk(edge.child, hero, co, con, cout, chn);
+                        let (lo, hi) = self.scratch.buf.split_at_mut(cout);
+                        let out_dst = &mut lo[out..out + hn];
+                        let cout_src = &hi[..chn];
+                        for (t, &p) in map_h.iter().enumerate() {
+                            out_dst[p as usize] += cout_src[t];
+                        }
+                        self.scratch.top = save;
                     }
-                    self.walk(edge.child, hero, co, con, cout, chn);
-                    let (lo, hi) = self.scratch.buf.split_at_mut(cout);
+                } else {
+                    let base = self.scratch.top;
+                    let mut rep_offsets = [0usize; 52];
+                    for (rep, slot) in rep_offsets.iter_mut().enumerate().take(num_canon) {
+                        let edge = g.chance_canonical_outcome(node, rep);
+                        let map_h = edge.parent_of_child[hero as usize];
+                        let map_o = edge.parent_of_child[(1 - hero) as usize];
+                        let (chn, con) = (map_h.len(), map_o.len());
+                        let cout = self.scratch.alloc(chn);
+                        *slot = cout;
+                        let save = self.scratch.top;
+                        let co = self.scratch.alloc(con);
+                        {
+                            let (lo, hi) = self.scratch.buf.split_at_mut(co);
+                            let opp_src = &lo[o_off..o_off + on];
+                            let co_dst = &mut hi[..con];
+                            for (t, &p) in map_o.iter().enumerate() {
+                                co_dst[t] = opp_src[p as usize] * edge.weight;
+                            }
+                        }
+                        self.walk(edge.child, hero, co, con, cout, chn);
+                        self.scratch.top = save;
+                    }
+                    self.scratch.zero(out, hn);
+                    let (lo, hi) = self.scratch.buf.split_at_mut(base);
                     let out_dst = &mut lo[out..out + hn];
-                    let cout_src = &hi[..chn];
-                    for (t, &p) in map_h.iter().enumerate() {
-                        out_dst[p as usize] += cout_src[t];
+                    for k in 0..num_outcomes {
+                        let (rep_idx, map_h) = g.chance_outcome_expand(node, k, hero);
+                        let rep_off = rep_offsets[rep_idx] - base;
+                        let vals = &hi[rep_off..rep_off + map_h.len()];
+                        for (t, &p) in map_h.iter().enumerate() {
+                            out_dst[p as usize] += vals[t];
+                        }
                     }
-                    self.scratch.top = save;
+                    self.scratch.top = base;
                 }
             }
             NodeInfo::Decision { player, num_actions } if player == hero => {

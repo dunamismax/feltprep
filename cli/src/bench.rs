@@ -64,6 +64,10 @@ pub struct BenchArgs {
     /// Optional path to save the solved spot as a compact `.fpsol` binary archive.
     #[arg(long)]
     save: Option<PathBuf>,
+
+    /// Disable suit isomorphism (solve every chance branch unfolded, for benchmarks/tests).
+    #[arg(long = "no-iso")]
+    no_iso: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,7 +160,7 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
     let threads = rayon::current_num_threads();
 
     let t_build = Instant::now();
-    let game = NlheGame::new(&cfg)?;
+    let game = NlheGame::new_with_iso(&cfg, !args.no_iso)?;
     let tree_build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
 
     let counts = game.tree().counts();

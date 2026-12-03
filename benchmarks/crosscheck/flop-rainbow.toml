@@ -1,0 +1,33 @@
+# Cross-check & isomorphism benchmark spot: Unpaired Rainbow Flop (|G| = 1)
+#
+# Same ranges, stacks, pot, and sizings as `benchmarks/spots/flop-small.toml` on
+# unpaired rainbow `Qs Jh 2d` to verify zero-overhead fallback and exact parity vs GTOpen.
+board = "Qs Jh 2d"
+oop_range = "88+,AJs+,KQs,AQo+"
+ip_range = "99+,AJs+,AQo+"
+effective_stack = 40.0
+starting_pot = 6.0
+raise_cap = 0
+max_iterations = 1000
+target_exploitability = 0.1
+alpha = 1.5
+beta = 0.0
+gamma = 2.0
+
+[sizings.oop.flop]
+bet = { percents = [50.0], allin = false }
+
+[sizings.oop.turn]
+bet = { percents = [75.0], allin = false }
+
+[sizings.oop.river]
+bet = { percents = [75.0], allin = false }
+
+[sizings.ip.flop]
+bet = { percents = [50.0], allin = false }
+
+[sizings.ip.turn]
+bet = { percents = [75.0], allin = false }
+
+[sizings.ip.river]
+bet = { percents = [75.0], allin = false }

@@ -226,4 +226,44 @@ pub trait Game: Sync {
     fn locked_strategy(&self, _node: u32) -> Option<&[f32]> {
         None
     }
+
+    /// Whether decision `node` is a canonical node that owns its own regret/strategy
+    /// storage in [`crate::cfr::Solver`].
+    ///
+    /// Non-canonical suit-isomorphic mirror nodes return `false`, allowing the solver to
+    /// allocate zero regret/strategy bytes for them and synthesize their average strategy
+    /// on demand via [`Game::canonical_mirror`].
+    fn is_canonical_node(&self, _node: u32) -> bool {
+        true
+    }
+
+    /// For a non-canonical decision `node`, returns `Some((canon_node, combo_to_canon))`
+    /// where `canon_node` is a canonical decision node with the same acting player,
+    /// action count, and combo count, and `combo_to_canon[i]` is the combo slot in
+    /// `canon_node` corresponding to `node`'s combo slot `i`.
+    fn canonical_mirror(&self, _node: u32) -> Option<(u32, &[u32])> {
+        None
+    }
+
+    /// Number of canonical chance orbits at chance `node`. Equal to `num_outcomes` when
+    /// suit isomorphism is inactive.
+    fn chance_canonical_count(&self, node: u32) -> usize {
+        match self.node(node) {
+            NodeInfo::Chance { num_outcomes } => num_outcomes,
+            other => panic!("chance_canonical_count on non-chance node {node}: {other:?}"),
+        }
+    }
+
+    /// The `rep`-th canonical chance outcome (`0..chance_canonical_count(node)`).
+    fn chance_canonical_outcome(&self, node: u32, rep: usize) -> ChanceEdge<'_> {
+        self.chance_outcome(node, rep)
+    }
+
+    /// Maps raw chance `outcome` (`0..num_outcomes`, ascending card order) back to its
+    /// canonical representative index (`0..chance_canonical_count(node)`) and the
+    /// expansion slice `parent_of_child` for `hero` (`parent_of_child[t]` is the parent
+    /// combo slot receiving `rep_values[t]`).
+    fn chance_outcome_expand(&self, node: u32, outcome: usize, hero: u8) -> (usize, &[u32]) {
+        (outcome, self.chance_outcome(node, outcome).parent_of_child[hero as usize])
+    }
 }

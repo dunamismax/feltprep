@@ -79,18 +79,24 @@ pub fn tree_stats(cfg: &SolveConfig) -> Result<TreeStats, String> {
     let tree = game.tree();
     let counts = tree.counts();
 
-    let mut entries = 0usize;
+    let mut storage_entries = 0usize;
+    let mut full_entries = 0usize;
     for idx in 0..tree.len() as u32 {
         if let NodeKind::Decision { player, actions } = &tree.node(idx).kind {
-            entries += actions.len() * game.live_combos(idx, *player).len();
+            let n = actions.len() * game.live_combos(idx, *player).len();
+            full_entries += n;
+            if game.is_canonical_node(idx) {
+                storage_entries += n;
+            }
         }
     }
 
-    let f32_storage_bytes = entries * 2 * std::mem::size_of::<f32>();
+    let f32_storage_bytes = storage_entries * 2 * std::mem::size_of::<f32>();
     // Matches `cfr::Array::I16::bytes()` for both `regrets` and `strat_sum`:
-    // each holds `entries * 2` payload bytes plus `tree.len() * 4` scale-table bytes.
-    let i16_storage_bytes = 2 * (entries * std::mem::size_of::<i16>() + tree.len() * std::mem::size_of::<f32>());
-    let solution_strategy_bytes = entries * std::mem::size_of::<f32>();
+    // each holds `storage_entries * 2` payload bytes plus `tree.len() * 4` scale-table bytes.
+    let i16_storage_bytes =
+        2 * (storage_entries * std::mem::size_of::<i16>() + tree.len() * std::mem::size_of::<f32>());
+    let solution_strategy_bytes = full_entries * std::mem::size_of::<f32>();
     let chance_map_bytes = game.chance_map_bytes();
     let root = game.root();
 
@@ -105,7 +111,7 @@ pub fn tree_stats(cfg: &SolveConfig) -> Result<TreeStats, String> {
         boards: game.num_boards(),
         locks: game.locked_nodes().len(),
         root_combos: [game.live_combos(root, 0).len(), game.live_combos(root, 1).len()],
-        strategy_entries: entries,
+        strategy_entries: storage_entries,
         f32_storage_bytes,
         i16_storage_bytes,
         solution_strategy_bytes,

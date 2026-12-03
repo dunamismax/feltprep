@@ -190,8 +190,13 @@ fn small_flop_cfg() -> SolveConfig {
     cfg
 }
 
-fn solve_nlhe(cfg: &SolveConfig, iters: u64, mode: StorageMode) -> (Solver<NlheGame>, std::time::Duration) {
-    let game = NlheGame::new(cfg).expect("game builds");
+fn solve_nlhe(
+    cfg: &SolveConfig,
+    iters: u64,
+    mode: StorageMode,
+    use_iso: bool,
+) -> (Solver<NlheGame>, std::time::Duration) {
+    let game = NlheGame::new_with_iso(cfg, use_iso).expect("game builds");
     let mut s = Solver::new_with_storage(game, mode);
     let t0 = Instant::now();
     s.run(iters, &DcfrParams::from_config(cfg), 0, |_, _, _| {});
@@ -199,8 +204,8 @@ fn solve_nlhe(cfg: &SolveConfig, iters: u64, mode: StorageMode) -> (Solver<NlheG
 }
 
 // ---------------------------------------------------------------------
-// PINNED CONSTANTS — harvested on main at 4899313, x86_64-pc-windows-msvc,
-// identical with and without `--features parallel`.
+// PINNED CONSTANTS — harvested on main at 4899313 (non-iso) and P5.3
+// (suit-isomorphic), identical with and without `--features parallel`.
 //
 // A failure here is not a flaky test. It means a change altered a chipEV solve.
 // ---------------------------------------------------------------------
@@ -215,6 +220,10 @@ const AKQ_P1_BQUARTER: Pin = Pin { fp: 0x41d5c88652b86a66, ev0: 0xbccccccb, ev1:
 const M3_RIVER: Pin = Pin { fp: 0xcdd41e9fac7d1bec, ev0: 0xbf68ba3a, ev1: 0x3f68ba30, expl: 0x3939b000 };
 const FLOP_F32: Pin = Pin { fp: 0xdeb7fd91ea463544, ev0: 0xbf20ab08, ev1: 0x3f20ab08, expl: 0x3c0f8880 };
 const FLOP_I16: Pin = Pin { fp: 0x6e0d76ee1bd2d92d, ev0: 0xbf20be18, ev1: 0x3f20be18, expl: 0x3c2a3d80 };
+// Suit-isomorphic (`P5.3`) pins on the exact same two-tone small flop (`Qs Jh 2h`):
+// tighter exploitability at 200 iters (`0.006998` vs `0.008761` f32) and ~1.64x less RAM.
+const FLOP_ISO_F32: Pin = Pin { fp: 0x39e93af9c8191b03, ev0: 0xbf20a5ee, ev1: 0x3f20a5ee, expl: 0x3be55100 };
+const FLOP_ISO_I16: Pin = Pin { fp: 0xf76905b564d4fc2d, ev0: 0xbf20be0c, ev1: 0x3f20be0d, expl: 0x3c2a24c0 };
 
 // =====================================================================
 // The gates
@@ -244,26 +253,41 @@ fn fingerprint_2_akq_all_three_variants() {
 
 #[test]
 fn fingerprint_3_milestone3_river() {
-    let (s, wall) = solve_nlhe(&milestone3_cfg(), M3_ITERS, StorageMode::F32);
+    let (s, wall) = solve_nlhe(&milestone3_cfg(), M3_ITERS, StorageMode::F32, true);
     assert_eq!(s.game().num_boards(), 1, "a river tree deals no cards");
     check("m3 river", &s, M3_ITERS, M3_RIVER, wall);
 }
 
 #[test]
 fn fingerprint_4_small_flop_f32() {
-    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::F32);
+    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::F32, false);
     assert_eq!(s.game().num_boards(), 1 + 49 + 49 * 48 / 2, "every runout board is built");
-    check("small flop f32", &s, FLOP_ITERS, FLOP_F32, wall);
+    check("small flop f32 (non-iso)", &s, FLOP_ITERS, FLOP_F32, wall);
 }
 
 #[test]
 fn fingerprint_5_small_flop_i16() {
-    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::I16);
+    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::I16, false);
     assert_eq!(s.game().num_boards(), 1 + 49 + 49 * 48 / 2, "every runout board is built");
-    check("small flop i16", &s, FLOP_ITERS, FLOP_I16, wall);
+    check("small flop i16 (non-iso)", &s, FLOP_ITERS, FLOP_I16, wall);
     assert_ne!(
         FLOP_I16, FLOP_F32,
         "the i16 codec must not be pinned to the same numbers as f32; one of the two \
          constants was copied from the other"
     );
+}
+
+#[test]
+fn fingerprint_6_small_flop_iso_f32() {
+    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::F32, true);
+    assert_eq!(s.game().symmetry_group_order(), 2, "two-tone flop has order-2 symmetry");
+    check("small flop f32 (iso)", &s, FLOP_ITERS, FLOP_ISO_F32, wall);
+}
+
+#[test]
+fn fingerprint_7_small_flop_iso_i16() {
+    let (s, wall) = solve_nlhe(&small_flop_cfg(), FLOP_ITERS, StorageMode::I16, true);
+    assert_eq!(s.game().symmetry_group_order(), 2, "two-tone flop has order-2 symmetry");
+    check("small flop i16 (iso)", &s, FLOP_ITERS, FLOP_ISO_I16, wall);
+    assert_ne!(FLOP_ISO_I16, FLOP_ISO_F32);
 }

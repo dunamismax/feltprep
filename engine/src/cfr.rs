@@ -748,6 +748,9 @@ impl<G: Game> Solver<G> {
         let mut total = 0usize;
         for node in 0..n {
             if let NodeInfo::Decision { player, num_actions } = game.node(node as u32) {
+                if !game.is_canonical_node(node as u32) {
+                    continue;
+                }
                 let size = num_actions.saturating_mul(game.combo_count(node as u32, player));
                 // `offsets` is `u32` with `u32::MAX` reserved as the non-decision
                 // sentinel, so every region must start below `u32::MAX`. Past that
@@ -1088,7 +1091,10 @@ impl<G: Game> Solver<G> {
     /// never accumulated, and a reach-weighted average of a constant would only
     /// reproduce it up to rounding anyway.
     pub fn average_strategy(&self, node: u32) -> Vec<f32> {
-        let size = self.sizes[node as usize] as usize;
+        let NodeInfo::Decision { player, num_actions } = self.game.node(node) else {
+            panic!("average_strategy on a non-decision node {node}");
+        };
+        let size = num_actions * self.game.combo_count(node, player);
         let mut out = vec![0.0; size];
         self.average_strategy_into(node, &mut out);
         out
@@ -1103,6 +1109,19 @@ impl<G: Game> Solver<G> {
         let size = num_actions * n_combo;
         if let Some(lock) = lock_of(&self.game, node, size) {
             out[..size].copy_from_slice(lock);
+            return;
+        }
+        if let Some((canon_node, combo_perm)) = self.game.canonical_mirror(node) {
+            debug_assert_eq!(combo_perm.len(), n_combo);
+            let mut tmp = vec![0.0f32; size];
+            self.average_strategy_into(canon_node, &mut tmp);
+            for a in 0..num_actions {
+                let src = &tmp[a * n_combo..(a + 1) * n_combo];
+                let dst = &mut out[a * n_combo..(a + 1) * n_combo];
+                for (d, &p) in dst.iter_mut().zip(combo_perm) {
+                    *d = src[p as usize];
+                }
+            }
             return;
         }
         let off = self.offsets[node as usize] as usize;
@@ -1284,19 +1303,19 @@ impl<G: Game + Sync> Cfr<'_, G> {
                 g.terminal_utility(node, hero, r, w);
             }
             #[cfg(feature = "parallel")]
-            NodeInfo::Chance { num_outcomes } if self.fork && num_outcomes >= PAR_MIN_OUTCOMES => {
-                // PARALLEL MAP: one task per outcome, each with its own arena and its own
-                // node-disjoint slice of storage (see `Store`). `map_init` keeps one arena
-                // per rayon worker alive across the outcomes it happens to take, so the
-                // steady state allocates only the returned value vectors.
+            NodeInfo::Chance { num_outcomes } if self.fork && g.chance_canonical_count(node) >= PAR_MIN_OUTCOMES => {
+                // PARALLEL MAP over canonical chance orbits: each orbit representative is
+                // solved once in its own arena and node-disjoint storage slice, then
+                // expanded back across all `num_outcomes` in ascending card order.
+                let num_canon = g.chance_canonical_count(node);
                 let (store, offsets, sizes, floor) = (self.store, self.offsets, self.sizes, self.floor);
                 let parent: &[f32] = &self.scratch.buf;
-                let results: Vec<Vec<f32>> = (0..num_outcomes)
+                let results: Vec<Vec<f32>> = (0..num_canon)
                     .into_par_iter()
                     .map_init(
                         || (Scratch::new(), Vec::new()),
-                        |(sc, dec), k| {
-                            let edge = g.chance_outcome(node, k);
+                        |(sc, dec), rep| {
+                            let edge = g.chance_canonical_outcome(node, rep);
                             let map_h = edge.parent_of_child[hero as usize];
                             let map_o = edge.parent_of_child[(1 - hero) as usize];
                             let (chn, con) = (map_h.len(), map_o.len());
@@ -1317,39 +1336,80 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     )
                     .collect();
 
-                // SEQUENTIAL REDUCE, ascending outcome order — the same order and the same
-                // additions the sequential branch below performs, so the sum is bit-identical
-                // however the tasks were scheduled.
+                // SEQUENTIAL REDUCE in ascending raw outcome order — bit-identical across
+                // any thread count, mirroring isomorphic siblings via `chance_outcome_expand`.
                 self.scratch.zero(out, hn);
-                for (k, vals) in results.iter().enumerate() {
-                    let map_h = g.chance_outcome(node, k).parent_of_child[hero as usize];
+                let out_dst = &mut self.scratch.buf[out..out + hn];
+                for k in 0..num_outcomes {
+                    let (rep_idx, map_h) = g.chance_outcome_expand(node, k, hero);
+                    let vals = &results[rep_idx];
                     for (t, &p) in map_h.iter().enumerate() {
-                        self.scratch.buf[out + p as usize] += vals[t];
+                        out_dst[p as usize] += vals[t];
                     }
                 }
             }
             NodeInfo::Chance { num_outcomes } => {
-                self.scratch.zero(out, hn);
-                for k in 0..num_outcomes {
-                    let edge = g.chance_outcome(node, k);
-                    let map_h = edge.parent_of_child[hero as usize];
-                    let map_o = edge.parent_of_child[(1 - hero) as usize];
-                    let (chn, con) = (map_h.len(), map_o.len());
-                    let save = self.scratch.top;
-                    let ch = self.scratch.alloc(chn);
-                    let co = self.scratch.alloc(con);
-                    let cout = self.scratch.alloc(chn);
-                    for (t, &p) in map_h.iter().enumerate() {
-                        self.scratch.buf[ch + t] = self.scratch.buf[h_off + p as usize];
+                let num_canon = g.chance_canonical_count(node);
+                if num_canon == num_outcomes {
+                    self.scratch.zero(out, hn);
+                    for k in 0..num_outcomes {
+                        let edge = g.chance_outcome(node, k);
+                        let map_h = edge.parent_of_child[hero as usize];
+                        let map_o = edge.parent_of_child[(1 - hero) as usize];
+                        let (chn, con) = (map_h.len(), map_o.len());
+                        let save = self.scratch.top;
+                        let ch = self.scratch.alloc(chn);
+                        let co = self.scratch.alloc(con);
+                        let cout = self.scratch.alloc(chn);
+                        for (t, &p) in map_h.iter().enumerate() {
+                            self.scratch.buf[ch + t] = self.scratch.buf[h_off + p as usize];
+                        }
+                        for (t, &p) in map_o.iter().enumerate() {
+                            self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
+                        }
+                        self.walk(edge.child, hero, ch, chn, co, con, cout);
+                        for (t, &p) in map_h.iter().enumerate() {
+                            self.scratch.buf[out + p as usize] += self.scratch.buf[cout + t];
+                        }
+                        self.scratch.top = save;
                     }
-                    for (t, &p) in map_o.iter().enumerate() {
-                        self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
+                } else {
+                    // Orbit-folded sequential chance node: solve each canonical orbit
+                    // once into bump-arena slots, then expand across all `num_outcomes`
+                    // in ascending card order (identical to the parallel branch above).
+                    let base = self.scratch.top;
+                    let mut rep_offsets = [0usize; 52];
+                    for (rep, slot) in rep_offsets.iter_mut().enumerate().take(num_canon) {
+                        let edge = g.chance_canonical_outcome(node, rep);
+                        let map_h = edge.parent_of_child[hero as usize];
+                        let map_o = edge.parent_of_child[(1 - hero) as usize];
+                        let (chn, con) = (map_h.len(), map_o.len());
+                        let cout = self.scratch.alloc(chn);
+                        *slot = cout;
+                        let save = self.scratch.top;
+                        let ch = self.scratch.alloc(chn);
+                        let co = self.scratch.alloc(con);
+                        for (t, &p) in map_h.iter().enumerate() {
+                            self.scratch.buf[ch + t] = self.scratch.buf[h_off + p as usize];
+                        }
+                        for (t, &p) in map_o.iter().enumerate() {
+                            self.scratch.buf[co + t] = self.scratch.buf[o_off + p as usize] * edge.weight;
+                        }
+                        self.walk(edge.child, hero, ch, chn, co, con, cout);
+                        self.scratch.top = save;
                     }
-                    self.walk(edge.child, hero, ch, chn, co, con, cout);
-                    for (t, &p) in map_h.iter().enumerate() {
-                        self.scratch.buf[out + p as usize] += self.scratch.buf[cout + t];
+                    self.scratch.zero(out, hn);
+                    let (lo, hi) = self.scratch.buf.split_at_mut(base);
+                    let out_dst = &mut lo[out..out + hn];
+                    for k in 0..num_outcomes {
+                        let (rep_idx, map_h) = g.chance_outcome_expand(node, k, hero);
+                        let rep_off = rep_offsets[rep_idx] - base;
+                        let vals = &hi[rep_off..rep_off + map_h.len()];
+                        for (t, &p) in map_h.iter().enumerate() {
+                            out_dst[p as usize] += vals[t];
+                        }
                     }
-                    self.scratch.top = save;
+                    self.scratch.top = base;
                 }
             }
             NodeInfo::Decision { player, num_actions } if player == hero => {
