@@ -64,9 +64,16 @@
 
 	const setupHref = resolve('/setup');
 	const compareHref = resolve('/compare');
+	const trainHref = resolve('/train');
 
 	function openCompare(idA: string, idB: string): void {
 		const target = `${compareHref}?a=${encodeURIComponent(idA)}&b=${encodeURIComponent(idB)}`;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(target);
+	}
+
+	function openInTrainer(sol: SolutionSummary): void {
+		const target = `${trainHref}?sol=${encodeURIComponent(sol.slug ?? sol.id)}`;
 		// eslint-disable-next-line svelte/no-navigation-without-resolve
 		void goto(target);
 	}
@@ -580,6 +587,13 @@
 								onclick={() => openInWorkbench(sol)}
 							>
 								Open Study
+							</button>
+							<button
+								type="button"
+								class="fp-btn fp-btn-secondary fp-btn-sm"
+								onclick={() => openInTrainer(sol)}
+							>
+								Train
 							</button>
 							<button
 								type="button"

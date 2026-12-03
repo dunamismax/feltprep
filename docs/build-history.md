@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P3.4`)
+
+**2026-12-02 · Built Hand-Category Breakdown, Range-vs-Range Equity Distribution & EQR Scatter, and Blocker Impact Inspector (`P3.4`).**
+- **Engine & API (`engine/src/query.rs`, `server/src/routes/solutions.rs`, `docs/api.md`):** Added `CategoryBucketView.eqr` (`combo_ev_weights`-weighted, `None` under Tournament ICM), `SolutionView::node_blocker_impact` (`O(M*A + N*A)` exact `f64` inclusion-exclusion across all 52 deck cards and live hero combos against current or immediate child opponent response nodes, verified against brute-force and zero-compatible-mass `None`), and `GET /api/v1/solutions/{id}/nodes/{node}/blockers`.
+- **Range Analytics Studio (`web/src/lib/solver/analytics.ts`, `HandCategoryPanel`, `EquityDistributionPanel`, `BlockerInspectorPanel`, `StrategyGrid`):** Added OOP vs IP Made Hands & Draws breakdown with stacked SVG action bars and WCAG-compliant 13×13 grid click-to-filter; OOP vs IP cumulative sorted Equity Distribution SVG chart (nut advantage, polarity, percentile inspector) + interactive Equity vs EQR scatter plot & Over/Under-Realizer lists (with honest ICM CSTE notice); and Blocker Impact Inspector with before/after opponent action-shift bars, 52-card single-card blocker deck, response-target switcher, and ranked Top Blockers / Top Unblockers.
+- **Verification & Live Deploy:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 226/226 Rust workspace release tests with PostgreSQL 18, 37/37 Vitest (`analytics.spec.ts` + full suite), strict CSP static build, and 37/37 Playwright Chromium desktop+phone E2E tests (`e2e/analytics.e2e.ts` + full regression suite, zero axe WCAG 2.2 AA violations). Deployed `20788c3` live to `https://feltprep.com` (`deploy/smoke.sh` ok, `feltprep-api.service` `7.9M` RSS, `15/15` 5-browser `pnpm e2e:live` green, `/blockers` `200`, sibling sites `200`), 5-browser CI green (`46994818589`), and archived `P3.4`. Next: **`P3.5` · Practice / Trainer Drill Mode**.
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.3`)
 
 **2026-12-02 · Built Side-by-Side Comparison Workspace, Delta Grid, 1-click Compare Variant, and automatic ChipEV vs Tournament ICM companion solving (`P3.3`).**

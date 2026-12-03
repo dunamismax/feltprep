@@ -13,6 +13,7 @@
 	const homeHref = resolve('/');
 	const setupHref = resolve('/setup');
 	const compareHref = resolve('/compare');
+	const trainHref = resolve('/train');
 	const libraryHref = resolve('/library');
 	const pricingHref = resolve('/pricing');
 	const styleHref = resolve('/style');
@@ -25,7 +26,8 @@
 	const isWideRoute = $derived(
 		page.url.pathname === '/' ||
 			page.url.pathname.startsWith('/setup') ||
-			page.url.pathname.startsWith('/compare')
+			page.url.pathname.startsWith('/compare') ||
+			page.url.pathname.startsWith('/train')
 	);
 	const pillStatus = $derived.by(() => {
 		if (appSession.isOwner) return { label: 'Super Admin', cls: '' };
@@ -66,6 +68,13 @@
 				aria-current={page.url.pathname.startsWith('/compare') ? 'page' : undefined}
 			>
 				Compare
+			</a>
+			<a
+				class="fp-nav-link"
+				href={trainHref}
+				aria-current={page.url.pathname.startsWith('/train') ? 'page' : undefined}
+			>
+				Train
 			</a>
 			<a
 				class="fp-nav-link"

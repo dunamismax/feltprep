@@ -78,10 +78,21 @@ test.describe('Live production checks (feltprep.com)', () => {
 		expect(oauthLocation).toContain('https://accounts.google.com/o/oauth2/v2/auth');
 		expect(oauthLocation).toContain('code_challenge_method=S256');
 
-		for (const route of ['/setup', '/compare', '/library', '/pricing', '/style']) {
+		for (const route of ['/setup', '/compare', '/train', '/library', '/pricing', '/style']) {
 			const res = await page.goto(route, { waitUntil: 'networkidle' });
 			expect(res?.status(), `${route} status`).toBe(200);
 		}
+
+		// Practice Trainer deals & grades a real hand publicly on featured turn spot
+		await page.goto('/train', { waitUntil: 'networkidle' });
+		await expect(page.getByTestId('drill-hero-cards').locator('img')).toHaveCount(2);
+		await page
+			.getByRole('group', { name: 'Available poker actions' })
+			.locator('button')
+			.first()
+			.click();
+		await expect(page.getByTestId('drill-feedback')).toBeVisible();
+		await expect(page.getByTestId('scoreboard-hands')).toHaveText('1');
 	});
 
 	test('passes WCAG 2.2 AA accessibility with zero serious or critical violations', async ({

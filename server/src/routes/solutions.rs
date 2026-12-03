@@ -13,8 +13,8 @@ use engine::cards;
 use engine::config::{NodeLock, SolveConfig};
 use engine::fit::LockSpreadMode;
 use engine::query::{
-    BlockerImpactView, LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot, ResolvedLineView, RunoutMatrix,
-    SolutionMetaView, SolutionView,
+    BlockerImpactView, DrillFilter, DrillSpotView, LockFitResult, MaxExploitReport, NodeAnalysisView, NodeSnapshot,
+    ResolvedLineView, RunoutMatrix, SolutionMetaView, SolutionView,
 };
 use engine::range::{self, NUM_COMBOS};
 use engine::solution::Solution;
@@ -699,4 +699,117 @@ pub async fn lock_fit(
     .map_err(ApiError::invalid_config)?;
 
     Ok(Json(LockFitResponse { fit, elapsed_ms: started.elapsed().as_millis() as u64 }))
+}
+
+const MAX_DRILL_EXCLUDE: usize = 64;
+
+#[derive(Deserialize)]
+pub struct DrillQuery {
+    #[serde(default)]
+    pub hero: Option<u8>,
+    #[serde(default)]
+    pub street: Option<String>,
+    #[serde(default)]
+    pub node: Option<u32>,
+    #[serde(default)]
+    pub close_only: Option<bool>,
+    #[serde(default)]
+    pub combo: Option<String>,
+    #[serde(default)]
+    pub exclude: Option<String>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+fn parse_drill_exclude(raw: &str) -> Result<Vec<(u32, u32)>, ApiError> {
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out.len() >= MAX_DRILL_EXCLUDE {
+            return Err(ApiError::invalid_config(format!(
+                "exclude list supports at most {MAX_DRILL_EXCLUDE} recent hands"
+            )));
+        }
+        let Some((node_s, combo_s)) = trimmed.split_once(':') else {
+            return Err(ApiError::invalid_config(format!(
+                "invalid exclude entry {trimmed:?}; expected node:combo_index"
+            )));
+        };
+        let node: u32 = node_s
+            .trim()
+            .parse()
+            .map_err(|_| ApiError::invalid_config(format!("invalid node id in exclude entry {trimmed:?}")))?;
+        let combo: u32 = combo_s
+            .trim()
+            .parse()
+            .map_err(|_| ApiError::invalid_config(format!("invalid combo index in exclude entry {trimmed:?}")))?;
+        if combo as usize >= NUM_COMBOS {
+            return Err(ApiError::invalid_config(format!("exclude combo index {combo} must be < {NUM_COMBOS}")));
+        }
+        out.push((node, combo));
+    }
+    Ok(out)
+}
+
+fn random_drill_seed() -> u64 {
+    let raw = Uuid::new_v4().as_u128();
+    let mixed = ((raw >> 64) as u64) ^ (raw as u64);
+    if mixed == 0 {
+        0x9e37_79b9_7f4a_7c15
+    } else {
+        mixed
+    }
+}
+
+/// `GET /api/v1/solutions/{id}/drill`: deals one real reach-weighted practice decision from
+/// a featured or user-owned solution with exact action EVs, equilibrium frequencies, and
+/// pre-computed EV-loss grade tiers.
+pub async fn drill(
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Path(id_or_slug): Path<String>,
+    Query(q): Query<DrillQuery>,
+) -> ApiResult<Response> {
+    if let Some(h) = q.hero {
+        if h > 1 {
+            return Err(ApiError::invalid_config(format!("hero must be 0 (OOP) or 1 (IP), got {h}")));
+        }
+    }
+    let street = non_empty(q.street).map(|s| s.to_ascii_lowercase());
+    if let Some(ref s) = street {
+        if !matches!(s.as_str(), "flop" | "turn" | "river") {
+            return Err(ApiError::invalid_config("street filter must be flop, turn, or river"));
+        }
+    }
+    let exclude = match non_empty(q.exclude) {
+        Some(raw) => parse_drill_exclude(&raw)?,
+        None => Vec::new(),
+    };
+    let row = store::get_accessible(state.db(), &id_or_slug, viewer).await?;
+    let view = state.cache().get_or_load(row.id).await?;
+    if let Some(node_id) = q.node {
+        check_node_and_player(&view, node_id, q.hero)?;
+    }
+
+    let filter = DrillFilter {
+        hero: q.hero,
+        street,
+        node: q.node,
+        close_only: q.close_only.unwrap_or(false),
+        combo: non_empty(q.combo),
+        exclude,
+    };
+    let seed = q.seed.unwrap_or_else(random_drill_seed);
+
+    let spot: DrillSpotView = tokio::task::spawn_blocking(move || view.drill_spot(&filter, seed))
+        .await
+        .map_err(|e| ApiError::internal("drill spot task", e))?
+        .map_err(ApiError::invalid_config)?;
+
+    let mut resp = Json(spot).into_response();
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
 }

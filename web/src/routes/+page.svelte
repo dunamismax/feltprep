@@ -76,6 +76,7 @@
 	let overlay = $state<GridOverlay>('strategy');
 	let selectedHand = $state<string>('AKs');
 	let selectedComboIndex = $state<number | null>(null);
+	let pendingComboFromUrl: string | null = null;
 	let filterRunoutsByCombo = $state(false);
 
 	let snapshot = $state<NodeSnapshot | null>(null);
@@ -134,7 +135,39 @@
 
 	const setupHref = resolve('/setup');
 	const compareHref = resolve('/compare');
+	const trainHref = resolve('/train');
 	const libraryHref = resolve('/library');
+
+	function handleOpenTrainer(): void {
+		if (!detail) return;
+		const pairs = [`sol=${encodeURIComponent(detail.slug ?? detail.id)}`];
+		if (snapshot?.node.kind === 'decision') {
+			pairs.push(`node=${snapshot.node.id}`);
+		}
+		const target = `${trainHref}?${pairs.join('&')}`;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		void goto(target);
+	}
+
+	function matchComboQuery(
+		combos: readonly { index: number; cards: string }[],
+		raw: string
+	): { index: number; cards: string } | null {
+		const clean = raw.replace(/\s+/g, '');
+		if (/^\d+$/.test(clean)) {
+			const idx = Number.parseInt(clean, 10);
+			return combos.find((c) => c.index === idx) ?? null;
+		}
+		if (clean.length !== 4) return null;
+		const fwd = clean.toLowerCase();
+		const rev = `${clean.slice(2, 4)}${clean.slice(0, 2)}`.toLowerCase();
+		return (
+			combos.find((c) => {
+				const cc = c.cards.toLowerCase();
+				return cc === fwd || cc === rev;
+			}) ?? null
+		);
+	}
 
 	function openComparePair(idA: string, idB: string, line = ''): void {
 		const pairs = [`a=${encodeURIComponent(idA)}`, `b=${encodeURIComponent(idB)}`];
@@ -151,19 +184,21 @@
 		const nodeRaw = sp.get('node');
 		const node = nodeRaw !== null && /^\d+$/.test(nodeRaw) ? Number.parseInt(nodeRaw, 10) : 0;
 		const hand = sp.get('hand')?.trim() || null;
+		const combo = sp.get('combo')?.trim() || null;
 		const viewRaw = sp.get('view')?.trim().toLowerCase() ?? '';
 		const view: GridOverlay = VALID_OVERLAYS.includes(viewRaw as GridOverlay)
 			? (viewRaw as GridOverlay)
 			: 'strategy';
 		const playerRaw = sp.get('player');
 		const player: Player | null = playerRaw === '0' ? 0 : playerRaw === '1' ? 1 : null;
-		return { sol, node, hand, view, player };
+		return { sol, node, hand, combo, view, player };
 	}
 
 	function buildQueryString(
 		sol: string | null,
 		node: number,
 		hand: string,
+		combo: string | null,
 		view: GridOverlay,
 		player: Player | null
 	): string {
@@ -171,6 +206,7 @@
 		if (sol) pairs.push(`sol=${encodeURIComponent(sol)}`);
 		pairs.push(`node=${node}`);
 		if (hand) pairs.push(`hand=${encodeURIComponent(hand)}`);
+		if (combo) pairs.push(`combo=${encodeURIComponent(combo)}`);
 		pairs.push(`view=${encodeURIComponent(view)}`);
 		if (player !== null) pairs.push(`player=${player}`);
 		return `?${pairs.join('&')}`;
@@ -178,10 +214,15 @@
 
 	async function syncUrl(replace: boolean): Promise<void> {
 		if (typeof window === 'undefined' || !activeSolutionId) return;
+		const activeComboCards =
+			selectedComboIndex !== null
+				? (snapshot?.combos.find((c) => c.index === selectedComboIndex)?.cards ?? null)
+				: null;
 		const query = buildQueryString(
 			detail?.slug ?? activeSolutionId,
 			currentNodeId,
 			selectedHand,
+			activeComboCards,
 			overlay,
 			playerPinnedByUser ? viewedPlayer : null
 		);
@@ -205,6 +246,7 @@
 			const parsed = parseUrlParams(window.location.search);
 			overlay = parsed.view;
 			if (parsed.hand) selectedHand = parsed.hand;
+			pendingComboFromUrl = parsed.combo;
 			if (parsed.player !== null) {
 				viewedPlayer = parsed.player;
 				playerPinnedByUser = true;
@@ -220,7 +262,7 @@
 			}
 
 			await openSolution(initialSol, parsed.node, {
-				preserveHand: Boolean(parsed.hand),
+				preserveHand: Boolean(parsed.hand || parsed.combo),
 				replaceUrl: true
 			});
 			initialized = true;
@@ -431,6 +473,16 @@
 					})
 			]);
 
+			// Resolve optional ?combo= deep-link (e.g. from Practice Trainer "Open in Workbench")
+			if (pendingComboFromUrl) {
+				const matchedCombo = matchComboQuery(snap.combos, pendingComboFromUrl);
+				pendingComboFromUrl = null;
+				if (matchedCombo) {
+					selectedHand = comboToGridLabel(matchedCombo.cards);
+					selectedComboIndex = matchedCombo.index;
+				}
+			}
+
 			// Pick a sensible live hand class if the current selection has zero live combos on this board
 			const currentCell = snap.grid.find((g) => g.label === selectedHand);
 			if (!opts.preserveHand || !currentCell || currentCell.combo_count === 0) {
@@ -576,6 +628,7 @@
 		if (comboIdx === null) {
 			filterRunoutsByCombo = false;
 		}
+		void syncUrl(true);
 		if (activeSolutionId && runoutChanceNode !== null) {
 			void refreshRunouts(activeSolutionId, runoutChanceNode, viewedPlayer, comboIdx);
 		}
@@ -1191,6 +1244,7 @@
 		const parsed = parseUrlParams(search);
 		overlay = parsed.view;
 		if (parsed.hand) selectedHand = parsed.hand;
+		pendingComboFromUrl = parsed.combo;
 		if (parsed.player !== null) {
 			viewedPlayer = parsed.player;
 			playerPinnedByUser = true;
@@ -1202,6 +1256,13 @@
 			void openSolution(targetSol, parsed.node, { preserveHand: true, replaceUrl: true });
 		} else if (parsed.node !== currentNodeId) {
 			void loadNode(parsed.node, { preserveHand: true, syncHistory: 'none' });
+		} else if (parsed.combo && snapshot) {
+			const matchedCombo = matchComboQuery(snapshot.combos, parsed.combo);
+			pendingComboFromUrl = null;
+			if (matchedCombo) {
+				selectedHand = comboToGridLabel(matchedCombo.cards);
+				selectedComboIndex = matchedCombo.index;
+			}
 		}
 	}
 
@@ -1386,6 +1447,13 @@
 							Solve Deeper
 						</button>
 					{/if}
+					<button
+						type="button"
+						class="fp-btn fp-btn-secondary fp-btn-sm"
+						onclick={handleOpenTrainer}
+					>
+						Train Spot
+					</button>
 					<button
 						type="button"
 						class="fp-btn fp-btn-secondary fp-btn-sm"

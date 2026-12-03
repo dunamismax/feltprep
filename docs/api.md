@@ -214,6 +214,21 @@ Resolves a canonical comma-separated action and chance-card line (for example `"
 
 Returns `ResolvedLineView`: `requested_line`, `resolved_line`, `node` (exact match or deepest common ancestor), `matched`, `matched_steps`, `total_steps`, and optional `mismatch_step`, `mismatch_token`, `mismatch_reason`.
 
+### `GET /api/v1/solutions/{id}/drill`
+
+Deals one real reach-weighted practice hand from a featured or user-owned solution (`Cache-Control: no-store`). Publicly readable on featured examples; private solutions return `404` across accounts.
+
+Query parameters (all optional):
+- `hero=0|1`: restrict to OOP (`0`) or IP (`1`); omit for either seat.
+- `street=flop|turn|river`: restrict equilibrium tree playouts to decisions on that street (ignored when `node` is specified; returns `422` if earlier than the solution's starting street).
+- `node=<u32>`: deal directly from a specific decision node weighted by `combo_ev_weights` (`reach * compatible_opponent_mass`).
+- `close_only=true|false`: restrict deals to close / mixed decisions (`ev_gap_pct_of_pot <= 3.0%` pot or max action frequency `<= 85%`).
+- `combo=<cards>`: pin one exact 2-card combo (e.g. `AhKd`, case-insensitive, either card order).
+- `exclude=<node:combo_index,...>`: comma-separated list of up to 64 recently dealt `(node, combo_index)` pairs to avoid immediate repeats when other eligible hands exist.
+- `seed=<u64>`: optional deterministic RNG seed (defaults to a fresh cryptographic seed).
+
+Returns `DrillSpotView`: `node`, `path`, `hero`, `payoff_unit`, `metric`, `combo_index`, `cards`, `hand_class`, `reach`, `ev_weight`, `ev`, `best_ev`, `best_action_index`, `ev_gap_pct_of_pot`, `is_close`, `equity`, `eqr` (`null` under Tournament ICM), `category`, `blocker`, `range_action_freqs`, `eligible_combos`, `seed`, and `actions` (`DrillActionOption[]`: `index`, `action`, `frequency`, `ev`, `ev_loss`, `ev_loss_pct_of_pot`, `grade`: `best` `<= 0.25%` pot | `good` `<= 1.0%` | `inaccuracy` `<= 2.5%` | `mistake` `<= 5.0%` | `blunder` `> 5.0%`). Zero-compatible-opponent-mass combos are never dealt, so every returned action EV is guaranteed finite.
+
 ### `GET /api/v1/solutions/{id}/nodes/{node}`
 
 Query: optional `player=0|1` (defaults to the acting player at decision nodes, `0` otherwise). Returns `NodeSnapshot`:

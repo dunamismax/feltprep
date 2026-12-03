@@ -2166,3 +2166,109 @@ async fn blockers_endpoint_returns_single_card_and_combo_shifts_with_validation(
 
     app.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drill_endpoint_deals_weighted_hands_filters_grades_and_enforces_isolation() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    app.seed_featured().await;
+
+    // 1. Specific node deal with deterministic seed returns Cache-Control: no-store and exact action EVs.
+    let d1 = app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&seed=42").await;
+    assert_eq!(d1.status, StatusCode::OK, "{}", d1.body);
+    assert_eq!(d1.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(d1.body["node"]["id"], 0);
+    assert_eq!(d1.body["hero"], 0);
+    assert_eq!(d1.body["seed"], 42);
+    assert!(d1.body["ev_weight"].as_f64().unwrap() > 0.0);
+    let actions = d1.body["actions"].as_array().unwrap();
+    assert!(actions.len() >= 2);
+    let best_idx = d1.body["best_action_index"].as_u64().unwrap() as usize;
+    assert_eq!(actions[best_idx]["grade"], "best");
+    assert!((actions[best_idx]["ev_loss"].as_f64().unwrap()).abs() < 1e-6);
+
+    let d2 = app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&seed=42").await;
+    assert_eq!(d2.status, StatusCode::OK);
+    assert_eq!(d1.body, d2.body, "same seed must reproduce exact drill spot");
+
+    // 2. Pinned combo works in either card order, and exclude avoids immediate repeat.
+    let pinned = app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&combo=kdah&seed=7").await;
+    assert_eq!(pinned.status, StatusCode::OK, "{}", pinned.body);
+    assert_eq!(pinned.body["hand_class"], "AKo");
+    let first_combo = d1.body["combo_index"].as_u64().unwrap();
+    let excluded =
+        app.get(&format!("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&seed=42&exclude=0:{first_combo}")).await;
+    assert_eq!(excluded.status, StatusCode::OK, "{}", excluded.body);
+    assert_ne!(excluded.body["combo_index"].as_u64().unwrap(), first_combo);
+
+    // 3. Tree walk supports hero, street, and close_only filters.
+    let ip_river =
+        app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?hero=1&street=river&close_only=true&seed=99").await;
+    assert_eq!(ip_river.status, StatusCode::OK, "{}", ip_river.body);
+    assert_eq!(ip_river.body["hero"], 1);
+    assert_eq!(ip_river.body["node"]["street"], "river");
+    assert_eq!(ip_river.body["is_close"], true);
+
+    // 4. Validation errors return 404/422 cleanly.
+    assert_eq!(
+        app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?hero=2").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?street=flop").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&combo=QsKd").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?exclude=badpair").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(app.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=999999").await.status, StatusCode::NOT_FOUND);
+
+    app.cleanup().await;
+
+    // 5. Hosted mode: featured examples are publicly drillable, private solutions return 404 across accounts.
+    let mock = MockGoogleOidc::spawn().await;
+    let Some(hosted) = spawn_app(Mode::Hosted, |c| {
+        c.google = Some(mock.oauth_config());
+        c.owner_emails = vec!["owner@feltprep.test".into()];
+    })
+    .await
+    else {
+        mock.task.abort();
+        return;
+    };
+    hosted.seed_featured().await;
+
+    let public_feat = hosted.get("/api/v1/solutions/turn-srp-qjh2h8c/drill?node=0&seed=5").await;
+    assert_eq!(public_feat.status, StatusCode::OK, "featured examples must drill publicly in hosted mode");
+
+    let (owner_cookie, _, _) = mock.sign_in(&hosted, "sub-drill-owner", "owner@feltprep.test", "Owner", "/").await;
+    let (other_cookie, _, _) = mock.sign_in(&hosted, "sub-drill-other", "other@feltprep.test", "Other", "/").await;
+
+    let solve = hosted
+        .post_cookie("/api/v1/solves", &owner_cookie, json!({ "config": river_cfg(40), "report_every": 20 }))
+        .await;
+    assert_eq!(solve.status, StatusCode::ACCEPTED, "{}", solve.body);
+    let job_id = solve.body["id"].as_str().unwrap().to_string();
+    let evs = hosted.sse_cookie(&format!("/api/v1/solves/{job_id}/events"), &owner_cookie).await;
+    let priv_id = evs.last().unwrap().1["result"]["solution_id"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        hosted.get_cookie(&format!("/api/v1/solutions/{priv_id}/drill?node=0&seed=1"), &owner_cookie).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        hosted.get_cookie(&format!("/api/v1/solutions/{priv_id}/drill?node=0&seed=1"), &other_cookie).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        hosted.get(&format!("/api/v1/solutions/{priv_id}/drill?node=0&seed=1")).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    mock.task.abort();
+    hosted.cleanup().await;
+}

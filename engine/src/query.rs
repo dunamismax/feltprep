@@ -3656,12 +3656,12 @@ impl SolutionView {
                         let seat_ok = filter.hero.is_none_or(|h| h == p) && pinned_seat.is_none_or(|ps| ps == p);
                         let street_ok = street_filter.is_none_or(|st| st == node.street);
 
-                        if seat_ok && street_ok && n_actions >= 1 {
+                        if seat_ok && street_ok && n_actions >= 2 {
                             let mut max_f = 0.0f32;
                             for a in 0..n_actions {
                                 max_f = max_f.max(strat[a * n_combos + slot]);
                             }
-                            let is_mixed = n_actions >= 2 && max_f <= DRILL_CLOSE_MAX_FREQ;
+                            let is_mixed = max_f <= DRILL_CLOSE_MAX_FREQ;
                             traj_matches.push((cursor, p, slot, is_mixed));
                         }
 
@@ -4818,6 +4818,7 @@ mod tests {
             view.drill_spot(&DrillFilter { street: Some("river".into()), ..DrillFilter::default() }, 202).unwrap();
         assert_eq!(river_spot.node.street, Street::River);
         assert_eq!(river_spot.node.board.len(), 5);
+        assert!(river_spot.actions.len() >= 2, "tree-walk drills must always offer >= 2 legal actions");
 
         assert!(view.drill_spot(&DrillFilter { street: Some("flop".into()), ..DrillFilter::default() }, 303).is_err());
 

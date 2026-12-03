@@ -783,3 +783,41 @@ export interface LockFitResponse {
 	opp_exploit_gain_chips: number | null;
 	elapsed_ms: number;
 }
+
+export type DrillGrade = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+
+export interface DrillActionOption {
+	index: number;
+	action: ActionView;
+	frequency: number;
+	ev: number;
+	ev_loss: number;
+	ev_loss_pct_of_pot: number;
+	grade: DrillGrade;
+}
+
+export interface DrillSpotView {
+	node: NodeView;
+	path: BreadcrumbStep[];
+	hero: Player;
+	payoff_unit: PayoffUnit;
+	metric: ConvergenceMetric;
+	combo_index: number;
+	cards: string;
+	hand_class: string;
+	reach: number;
+	ev_weight: number;
+	ev: number;
+	best_ev: number;
+	best_action_index: number;
+	ev_gap_pct_of_pot: number;
+	is_close: boolean;
+	equity: number | null;
+	eqr: number | null;
+	category: HandClassification;
+	blocker: BlockerScore;
+	range_action_freqs: number[];
+	actions: DrillActionOption[];
+	eligible_combos: number;
+	seed: number;
+}

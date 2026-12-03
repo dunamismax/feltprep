@@ -13,6 +13,7 @@ import type {
 	BlockerImpactView,
 	CheckoutResponse,
 	ConfigResponse,
+	DrillSpotView,
 	ExploitRequest,
 	ExploitResponse,
 	FeaturedSolutionsResponse,
@@ -248,6 +249,43 @@ export function resolveSolutionLine(
 	const qs = line ? `?line=${encodeURIComponent(line)}` : '';
 	return apiGet<ResolvedLineView>(
 		`/api/v1/solutions/${encodeURIComponent(solutionId)}/resolve${qs}`,
+		signal
+	);
+}
+
+export interface DrillSpotParams {
+	hero?: Player | null;
+	street?: Street | '' | null;
+	node?: number | null;
+	closeOnly?: boolean;
+	combo?: string | null;
+	exclude?: ReadonlyArray<readonly [number, number]>;
+	seed?: number | null;
+}
+
+export function getDrillSpot(
+	solutionId: string,
+	params: DrillSpotParams = {},
+	signal?: AbortSignal
+): Promise<DrillSpotView> {
+	const qs = new URLSearchParams();
+	if (params.hero === 0 || params.hero === 1) qs.set('hero', String(params.hero));
+	if (params.street) qs.set('street', params.street);
+	if (params.node !== undefined && params.node !== null) qs.set('node', String(params.node));
+	if (params.closeOnly) qs.set('close_only', 'true');
+	const trimmedCombo = params.combo?.trim();
+	if (trimmedCombo) qs.set('combo', trimmedCombo);
+	if (params.exclude && params.exclude.length > 0) {
+		const encoded = params.exclude
+			.slice(-64)
+			.map(([n, c]) => `${n}:${c}`)
+			.join(',');
+		if (encoded) qs.set('exclude', encoded);
+	}
+	if (params.seed !== undefined && params.seed !== null) qs.set('seed', String(params.seed));
+	const query = qs.toString();
+	return apiGet<DrillSpotView>(
+		`/api/v1/solutions/${encodeURIComponent(solutionId)}/drill${query ? `?${query}` : ''}`,
 		signal
 	);
 }
