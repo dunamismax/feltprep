@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rand 0.8.8",
  "rayon",
@@ -604,7 +604,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "feltprep-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "solver-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "engine",
@@ -2092,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "solver-wasm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "console_error_panic_hook",
  "engine",

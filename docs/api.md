@@ -63,7 +63,7 @@ Status: Phase 1 (`P1.1`–`P1.4`) and Phase 2 billing (`P2.6`) API routes are im
 
 ```json
 {
-  "status": "ok", "revision": "1743e45", "engine_version": "0.1.0",
+  "status": "ok", "revision": "1743e45", "engine_version": "1.0.0",
   "database": "ok", "schema": "ok", "mode": "selfhost", "candidate": false,
   "accepting_solves": true, "active_solves": 0, "queued_solves": 0,
   "memory_budget_mb": 4096, "memory_reserved_mb": 0, "threads": 4, "uptime_seconds": 12
@@ -78,7 +78,7 @@ What this server is and allows, plus setup presets for the web studio.
 
 ```json
 {
-  "api_version": "v1", "engine_version": "0.1.0", "revision": "…", "mode": "selfhost",
+  "api_version": "v1", "engine_version": "1.0.0", "revision": "…", "mode": "selfhost",
   "auth": { "required_for_solve": false, "providers": [] },
   "limits": { "memory_budget_mb": 4096, "max_concurrent_solves": 1, "max_queue_len": 4,
               "max_iterations": 5000, "max_body_bytes": 1048576, "threads": 4 },

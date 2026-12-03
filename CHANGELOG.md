@@ -2,7 +2,9 @@
 
 All notable changes to FeltPrep are documented in this file. FeltPrep follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] (1.0 Release Candidate)
+## [1.0.0] - 2026-12-03
+
+First stable open-source release of FeltPrep (MIT License), live at [feltprep.com](https://feltprep.com).
 
 ### Solver Engine (`engine/`, `cli/`)
 - **Multi-threaded postflop GTO solver:** Vector-form Discounted CFR (default), CFR+, and PCFR+ with exact card removal, 7-card evaluator (`59.0 M evals/sec`, `1,000,000/1,000,000` reference-oracle verified), optional rake, and exact Malmuth-Harville Tournament ICM (`cste` general-sum NashConv reporting).
