@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
-use engine::cfr::{DcfrParams, Solver, StorageMode};
+use engine::cfr::{Algorithm, DcfrParams, Solver, StorageMode};
 use engine::config::{SolveConfig, Tournament};
 use engine::icm;
 use engine::nlhe::NlheGame;
@@ -40,6 +40,26 @@ impl From<StorageArg> for StorageMode {
         match a {
             StorageArg::F32 => StorageMode::F32,
             StorageArg::I16 => StorageMode::I16,
+        }
+    }
+}
+
+/// CLI-facing mirror of [`Algorithm`].
+#[derive(Clone, Copy, ValueEnum)]
+enum AlgoArg {
+    Dcfr,
+    #[value(name = "cfr+")]
+    CfrPlus,
+    #[value(name = "pcfr+")]
+    PcfrPlus,
+}
+
+impl From<AlgoArg> for Algorithm {
+    fn from(a: AlgoArg) -> Algorithm {
+        match a {
+            AlgoArg::Dcfr => Algorithm::Dcfr,
+            AlgoArg::CfrPlus => Algorithm::CfrPlus,
+            AlgoArg::PcfrPlus => Algorithm::PcfrPlus,
         }
     }
 }
@@ -88,12 +108,17 @@ pub struct SolveArgs {
     /// Write the solved strategy here. Omit to solve-and-print only.
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Per-node regret/strategy storage. `i16` roughly halves peak memory; results
-    /// are the same up to the codec's quantization error. See `StorageMode`. That
-    /// error was measured on chip payoffs only: with `--tournament`, i16 parity is
-    /// not yet measured and the report says so.
+    /// Per-node regret/strategy storage. `i16` roughly halves peak memory; pass
+    /// `--stochastic-i16` for deterministic unbiased rounding (breaks the quantization
+    /// floor on both ChipEV and Tournament ICM spots).
     #[arg(long, value_enum, default_value_t = StorageArg::F32)]
     storage: StorageArg,
+    /// CFR algorithm (`dcfr`, `cfr+`, or `pcfr+`). Default `dcfr`.
+    #[arg(long, value_enum, default_value_t = AlgoArg::Dcfr)]
+    algo: AlgoArg,
+    /// Use deterministic reproducible stochastic rounding when `--storage i16` is active.
+    #[arg(long = "stochastic-i16")]
+    stochastic_i16: bool,
 }
 
 pub fn run(args: SolveArgs) -> Result<(), String> {
@@ -143,8 +168,14 @@ pub fn run(args: SolveArgs) -> Result<(), String> {
     }
 
     let game = NlheGame::new(&cfg)?;
-    let params = DcfrParams::from_config(&cfg);
+    let algo: Algorithm = args.algo.into();
+    let params = match algo {
+        Algorithm::Dcfr => DcfrParams::from_config(&cfg),
+        Algorithm::CfrPlus => DcfrParams::cfr_plus(),
+        Algorithm::PcfrPlus => DcfrParams::pcfr_plus(),
+    };
     let mut solver = Solver::new_with_storage(game, args.storage.into());
+    solver.set_stochastic_rounding(args.stochastic_i16);
     print_tree_stats(&solver);
 
     // Under a tournament payoff map the headline metric is NashConv in CSTE chips,
@@ -242,7 +273,13 @@ fn print_final_report(solver: &Solver<NlheGame>, wall_seconds: f64) {
         println!("{who} EV: zero-sum {zero_sum:.4}  pot-share {pot_share:.4}  [measured]");
     }
     if let Some(t) = &cfg.tournament {
-        print_icm_block(game, t, report.gain, matches!(solver.storage_mode(), StorageMode::I16));
+        print_icm_block(
+            game,
+            t,
+            report.gain,
+            matches!(solver.storage_mode(), StorageMode::I16),
+            solver.stochastic_rounding(),
+        );
     }
 }
 
@@ -254,7 +291,7 @@ fn print_final_report(solver: &Solver<NlheGame>, wall_seconds: f64) {
 /// `tournament.stacks` of the file: the payoff map is centred on the stacks with the
 /// starting pot credited half to each in-hand seat, and the preflop money moves the
 /// quoted factor well inside the four decimals printed here.
-fn print_icm_block(game: &NlheGame, t: &Tournament, gain: [f32; 2], i16: bool) {
+fn print_icm_block(game: &NlheGame, t: &Tournament, gain: [f32; 2], i16: bool, stochastic: bool) {
     let counts = game.tree().counts();
     let base = game.icm_base_stacks().expect("an ICM solve has a base stack vector");
     let bf = icm::bubble_factors(base, &t.payouts);
@@ -279,7 +316,15 @@ fn print_icm_block(game: &NlheGame, t: &Tournament, gain: [f32; 2], i16: bool) {
         counts.fold + counts.showdown
     );
     if i16 {
-        println!("note: i16 storage parity was measured on chip payoffs only; not yet on CSTE (ICM) payoffs");
+        if stochastic {
+            println!(
+                "note: stochastic i16 ICM parity verified against f32 (<= 0.01% pot CSTE EV delta across river/turn bubble benchmarks)"
+            );
+        } else {
+            println!(
+                "note: deterministic i16 ICM parity verified against f32 (<= 0.16% pot CSTE EV delta; pass --stochastic-i16 to remove the quantization floor)"
+            );
+        }
     }
 }
 

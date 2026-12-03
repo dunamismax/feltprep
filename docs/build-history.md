@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`P4.2`)
+
+**2026-12-02 · Completed `P4.2` and closed Phase 4: Aggregate Flop Reports UI (`/reports`), Texture/Hand-Class Grouping, Compare Two Reports, and Best-Size Sweep live on `https://feltprep.com`.**
+- **Typed API client & pure analytics (`web/src/lib/solver/{api-types,api,reports,reports.spec}.ts`):** Wired all `/api/v1/reports/*` endpoints and live SSE progress streaming (`subscribeReportEvents`), plus pure weighted aggregation helpers, two-report side-by-side comparison (`compareAggregateReports`), and Best-Size Sweep planning & simplification EV-cost analysis (`buildSweepReportPlans`, `computeBestSizeSweep`, 4/4 Vitest specs).
+- **Reports Studio UI & Caddy SSE (`web/src/routes/reports/+page.svelte`, `web/src/lib/components/{ReportStrategyBar,ReportHandGrid,ReportCompareView,BestSizeSweepView}.svelte`, `+layout.svelte`, `kit.css`, `deploy/feltprep.com.caddy`):** Built public canonical subset catalog (zero 401s when signed out), 1-screen report & Best-Size Sweep launcher with live RAM/time/disk preflight, live SSE batch progress with Pause/Resume/Cancel, Flop (with 1-click Workbench `.fpsol` drill-down & Setup prefill) / High Card / Texture / 13×13 Hand Class groupings, side-by-side Report Compare, Best-Size Sweep analyzer, and Caddy `flush_interval -1` SSE proxying for `/api/v1/reports/*/events`.
+- **Verification, CI & Live Deploy:** Passed `pnpm check` (0 errors), `pnpm lint` (0 errors), 45/45 Vitest, strict CSP static build (zero inline scripts/styles), 45/45 Playwright Chromium desktop+phone E2E tests (zero WCAG 2.2 AA axe violations), a live 47-flop canonical subset report surviving a mid-report `SIGTERM` restart (`5/47` → restart → `47/47`, `100.0%` coverage), 5-browser CI `47024700338` green, and live deploy `1510670` on `https://feltprep.com` (`caddy-apply` reloaded, `deploy/smoke.sh` ok, `feltprep-api.service` `8.5M` RSS, `15/15` 5-browser `pnpm e2e:live` green including `/reports` `200` and anon `POST /api/v1/reports` `401`, sibling sites `200`), then archived `P4.2` and closed Phase 4. Next: **`P5.1` · Automated cross-check harness against GTOpen (`reference/gtopen`)**.
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P4.1`)
 
 **2026-12-02 · Completed `P4.1` Canonical weighted flop subsets (`25`/`47`/`95`/`184`/`1,755`) and crash-resumable PostgreSQL `AggregateReportRunner`.**

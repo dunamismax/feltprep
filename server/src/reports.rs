@@ -1601,6 +1601,7 @@ fn solve_one_flop(
     }
     let game = NlheGame::new(cfg)?;
     let mut solver = Solver::new_with_storage(game, storage.mode());
+    solver.set_stochastic_rounding(matches!(solver.storage_mode(), engine::cfr::StorageMode::I16));
     let params = DcfrParams::from_config(cfg);
     let report_every = cfg.max_iterations.clamp(1, 25);
     let started = Instant::now();

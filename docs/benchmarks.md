@@ -160,27 +160,93 @@ Same-session comparison on 2026-12-02 (`nice -n 19`, `f32`, `4` threads, `--repo
 | `flop-monotone` | **`968.0 ms` / `60.6 MiB`** | `1,138.2 ms` / `71.0 MiB` | `-0.7290 / -0.7290` (`0.0000`) | `0.0027` | `1.00000 / 1.00000` | **PASS** |
 | `flop-rainbow` | **`3,805.3 ms` / `96.4 MiB`** | `4,647.0 ms` / `103.0 MiB` | `-0.6719 / -0.6717` (`0.0002`) | `0.0004` | `1.00000 / 1.00000` | **PASS** |
 
+## Algorithm and quantization benchmarks (`P5.4`)
+
+Measured on 2026-12-02 (`nice -n 19`, `4` threads, suit isomorphism enabled, `--report-every 25`, Apple M5, load `9.5–11.3`). All three algorithms (`dcfr`, `cfr+`, `pcfr+`) and deterministic reproducible stochastic `i16` rounding are verified **100% bit-identical across thread counts** (1/2/4 threads) and **across warm-start checkpoint resume** (`engine::cfr::compressed_tests`).
+
+### 1. DCFR vs CFR+ vs PCFR+ (`f32`, 4 threads, `--targets 0.5,0.3,0.1`)
+
+| Spot | Algorithm | Storage / Peak RSS | Iters to `0.30%` / `0.10%` | Wall to `0.30%` / `0.10%` | CFR ms/iter | Final expl. (`% pot`) |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| `river-srp` (`<=1000` it) | **DCFR** (`1.5/0/2`) | `0.22 / 4.2 MiB` | **`225` / `425`** | **`61.0 ms` / `102.6 ms`** | `0.232` | **`0.0940%`** (425 it) |
+| `river-srp` (`<=1000` it) | CFR+ (`1/0/2`) | `0.22 / 4.2 MiB` | `450` / `925` | `92.9 ms` / `191.1 ms` | `0.198` | `0.0968%` (925 it) |
+| `river-srp` (`<=1000` it) | PCFR+ (`1/0/2`) | `0.33 / 4.3 MiB` | `525` / `>1000` | `111.6 ms` / — | `0.204` | `0.1295%` (1000 it) |
+| `turn-srp` (`<=1000` it) | **DCFR** (`1.5/0/2`) | `7.46 / 14.8 MiB` | **`250` / `425`** | **`822.3 ms` / `1,701.3 ms`** | `3.843` | **`0.0974%`** (425 it) |
+| `turn-srp` (`<=1000` it) | CFR+ (`1/0/2`) | `7.46 / 14.8 MiB` | `350` / `725` | `991.4 ms` / `2,401.0 ms` | `3.195` | `0.0968%` (725 it) |
+| `turn-srp` (`<=1000` it) | PCFR+ (`1/0/2`) | `11.19 / 18.6 MiB` | `525` / `>1000` | `2,203.5 ms` / — | `3.677` | `0.1049%` (1000 it) |
+| `flop-small` (`<=1000` it) | **DCFR** (`1.5/0/2`) | `36.62 / 82.3 MiB` | **`125` / `225`** | **`1,624.5 ms` / `3,159.4 ms`** | `13.575` | **`0.0909%`** (225 it) |
+| `flop-small` (`<=1000` it) | CFR+ (`1/0/2`) | `36.62 / 83.5 MiB` | `200` / `425` | `3,034.9 ms` / `6,059.2 ms` | `13.653` | `0.0896%` (425 it) |
+| `flop-small` (`<=1000` it) | PCFR+ (`1/0/2`) | `54.93 / 100.5 MiB` | `300` / `625` | `4,100.5 ms` / `8,861.8 ms` | `13.706` | `0.0962%` (625 it) |
+| `flop-srp` (`400` it cap) | **DCFR** (`1.5/0/2`) | **`814.2 / 999.8 MiB`** | **`325` / `>400`** | **`93.0 s` / —** | `275.328` | **`0.1951%`** (400 it) |
+| `flop-srp` (`400` it cap) | CFR+ (`1/0/2`) | `814.2 / 999.8 MiB` | `>400` / `>400` | `88.2 s` (`0.50%`) / — | `263.454` | `0.3362%` (400 it) |
+| `flop-srp` (`400` it cap) | PCFR+ (`1/0/2`) | `1,221.4 / 1,406.8 MiB` | `>400` / `>400` | — | `267.950` | `0.7581%` (400 it) |
+
+**Decision:** **DCFR (`alpha=1.5, beta=0, gamma=2`) remains the recommended default.** Across every river, turn, and flop spot, DCFR reaches `0.30%` and `0.10%` pot **`1.4×–1.9×` faster than CFR+** and **`2.1×–2.8×` faster than alternating PCFR+**, while avoiding PCFR+'s `+50%` prediction-array memory overhead (`+407 MiB` on `flop-srp`). Both `CFR+` and `PCFR+` remain cleanly selectable via `DcfrParams::cfr_plus()` / `DcfrParams::pcfr_plus()` and CLI `--algo cfr+|pcfr+`, and all `7/7` `fingerprint.rs` pins stay untouched.
+
+### 2. `f32` vs deterministic `i16` vs deterministic stochastic `i16` (DCFR, 4 threads)
+
+Deterministic nearest-integer `i16` rounding stalls once instantaneous regret updates fall below half a quantization step (`scale / 65534`), preventing convergence to `<= 0.30%` pot on river, turn, and large flop spots. Seeded per `(iteration, node_id, array_tag)` unbiased stochastic rounding (`Solver::set_stochastic_rounding(true)`) + parallelized `i16` discounting completely eliminates the quantization floor while preserving identical ½-size storage, bit-exact thread-count determinism, and exact checkpoint resume:
+
+| Spot (DCFR, 4 threads) | Mode | Storage / Peak RSS | Iters to `0.30%` / `0.10%` | Wall (ms) | CFR ms/iter | Final expl. (`% pot`) | EV OOP (`Δ` vs `f32`) |
+| --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| `river-srp` (`<=1000` it) | `f32` | `0.22 / 4.2 MiB` | `225` / `425` | `96.0` | `0.217` | `0.0940%` | `-0.373948` (ref) |
+| | `det-i16` | `0.11 / 4.1 MiB` | **stalled** / **stalled** | `255.3` | `0.247` | `0.3863%` (1000 it) | `-0.376445` (`0.0025`) |
+| | **`stoch-i16`** | **`0.11 / 4.1 MiB`** | **`225` / `450`** | `172.1` | `0.374` | **`0.0910%`** (450 it) | **`-0.373917` (`0.00003`)** |
+| `turn-srp` (`<=1000` it) | `f32` | `7.46 / 14.7 MiB` | `250` / `425` | `1,271.2` | `2.878` | `0.0974%` | `-0.252838` (ref) |
+| | `det-i16` | `3.75 / 11.5 MiB` | **stalled** / **stalled** | `3,801.8` | `3.701` | `0.4556%` (1000 it) | `-0.252274` (`0.0006`) |
+| | **`stoch-i16`** | **`3.75 / 11.3 MiB`** | **`250` / `450`** | `2,526.5` | `5.501` | **`0.0918%`** (450 it) | **`-0.252892` (`0.00005`)** |
+| `flop-small` (`<=1000` it) | `f32` | `36.62 / 82.1 MiB` | `125` / `225` | `2,688.6` | `11.541` | `0.0909%` | `-0.627455` (ref) |
+| | `det-i16` | `19.45 / 67.0 MiB` | `150` / **stalled** | `17,529.8` | `17.043` | `0.1288%` (1000 it) | `-0.627685` (`0.0002`) |
+| | **`stoch-i16`** | **`19.45 / 65.2 MiB`** | **`125` / `225`** | `5,413.9` | `23.562` | **`0.0902%`** (225 it) | **`-0.627454` (`0.00000`)** |
+| `flop-srp` (`400` it cap) | `f32` | `814.2 / 999.8 MiB` | `325` / `>400` | `114,053` | `275.328` | `0.1951%` | `-0.752508` (ref) |
+| | `det-i16` | `413.5 / 598.9 MiB` | **stalled** (`>0.50%`) | `154,653` | `376.725` | `0.5909%` (400 it) | `-0.752824` (`0.0003`) |
+| | **`stoch-i16`** | **`413.5 / 599.1 MiB`** | **`350` / `>400`** | `186,222` | `455.412` | **`0.2162%`** (400 it) | **`-0.752437` (`0.00007`)** |
+
+**Production adoption:** `feltprep-api` (`server/src/jobs.rs` and `server/src/reports.rs`) now automatically enables deterministic stochastic rounding whenever a solve or Aggregate Flop Report runs in `StorageMode::I16`, allowing RAM-constrained solves (e.g. `599 MiB` vs `1,000 MiB` on `flop-srp`) to reach `0.30%`–`0.10%` pot cleanly instead of stalling at `~0.5%`. `Solver::new_with_storage` keeps `stochastic_rounding = false` by default so existing deterministic `i16` pins remain exact.
+
+### 3. Tournament ICM `i16` parity (`engine::nlhe::tests::icm_i16_parity_against_f32`)
+
+Measured across four distinct Tournament ICM structures (pot = `300`, CSTE chip payoffs):
+
+| Tournament ICM Spot | Mode | NashConv (`cste`, `% pot`) | OOP / IP EV (`cste`) | Max `\|ΔEV\|` vs `f32` (`% pot`) | Root `max Δfreq` |
+| --- | --- | --- | --- | --- | ---: |
+| **River SNG bubble** (`[500,300,200]`, 2,000 it) | `f32` | `0.0668` (`0.0223%`) | `-11.3458 / -13.5903` | — | — |
+| | `det-i16` | `0.0626` (`0.0209%`) | `-11.3766 / -13.5774` | `0.0308` (`0.0103%`) | `0.0000` |
+| | **`stoch-i16`** | **`0.0338` (`0.0113%`)** | **`-11.3547 / -13.5892`** | **`0.0089` (`0.0030%`)** | **`0.0000`** |
+| **River Satellite bubble** (`7×100`, 2,000 it) | `f32` | `0.0000` (`0.0000%`) | `66.8736 / -74.3366` | — | — |
+| | `det-i16` | `0.0667` (`0.0222%`) | `66.4111 / -74.2782` | `0.4625` (`0.1542%`) | `0.0006` |
+| | **`stoch-i16`** | **`0.0000` (`0.0000%`)** | **`66.8737 / -74.3366`** | **`0.0000` (`0.0000%`)** | **`0.0000`** |
+| **River Covering bubble** (`1500 vs 2400`, 2,000 it) | `f32` | `0.1105` (`0.0368%`) | `-11.9974 / -10.9876` | — | — |
+| | `det-i16` | `0.1573` (`0.0524%`) | `-12.0099 / -10.9755` | `0.0125` (`0.0042%`) | `0.0000` |
+| | **`stoch-i16`** | **`0.1208` (`0.0403%`)** | **`-12.0014 / -10.9881`** | **`0.0041` (`0.0014%`)** | **`0.0000`** |
+| **Turn SNG bubble** (`[500,300,200]`, 49 runouts, 400 it) | `f32` | `0.2449` (`0.0816%`) | `-9.3561 / -7.4463` | — | — |
+| | `det-i16` | `0.8246` (`0.2749%`) | `-9.4055 / -7.4898` | `0.0494` (`0.0165%`) | `0.0003` |
+| | **`stoch-i16`** | **`0.2431` (`0.0810%`)** | **`-9.3520 / -7.4499`** | **`0.0042` (`0.0014%`)** | **`0.0002`** |
+
+**Verdict:** `StorageMode::I16` with stochastic rounding is **verified for Tournament ICM** across standard SNG bubbles, extreme-risk-premium satellites, covering-stack bubbles, and multi-street turn trees: CSTE EV matches `f32` within **`<= 0.0030%` pot** (`0.0000%` on satellite!), root action frequencies match within **`0.00–0.02 pp`**, and multi-street NashConv matches `f32` identically (`0.0810%` vs `0.0816%` pot on the 49-runout turn bubble, vs `det-i16`'s `0.2749%` stall). No gating against ICM+`i16` is needed; `cli/src/solve.rs` now reports the verified parity bound directly.
+
 ## Reproduction commands
 
 ```sh
 cargo build --release -p solver-cli --locked
 
 for spot in river-srp turn-srp flop-small; do
-  for st in f32 i16; do
+  for algo in dcfr cfr+ pcfr+; do
     nice -n 19 ./target/release/solver bench \
       --config "benchmarks/spots/${spot}.toml" \
-      --storage "$st" \
-      --report-every 25 \
-      --targets "0.5,0.3,0.1"
+      --storage f32 --algo "$algo" --threads 4 \
+      --report-every 25 --max-iterations 1000 --targets "0.5,0.3,0.1"
   done
+  nice -n 19 ./target/release/solver bench \
+    --config "benchmarks/spots/${spot}.toml" \
+    --storage i16 --stochastic-i16 --algo dcfr --threads 4 \
+    --report-every 25 --max-iterations 1000 --targets "0.5,0.3,0.1"
 done
 
-for st in f32 i16; do
+for mode in "f32" "i16" "i16 --stochastic-i16"; do
   nice -n 19 ./target/release/solver bench \
     --config benchmarks/spots/flop-srp.toml \
-    --storage "$st" \
-    --max-iterations 400 \
-    --report-every 50 \
-    --targets "1.0,0.5,0.3,0.1"
+    --storage $mode --algo dcfr --threads 4 \
+    --max-iterations 400 --report-every 25 --targets "0.5,0.3,0.1"
 done
 ```

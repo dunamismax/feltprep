@@ -2852,4 +2852,101 @@ mod tests {
         assert_eq!(g_locked.symmetry_group_order(), 1);
         assert!(!g_locked.is_isomorphic());
     }
+
+    #[test]
+    fn icm_i16_parity_against_f32() {
+        use crate::cfr::StorageMode;
+        let mut turn_icm = SolveConfig {
+            board: "Qs Jh 2h 8c".to_string(),
+            oop_range: "88+,AJs+,KQs,AQo+".to_string(),
+            ip_range: "99+,AJs+,AQo+".to_string(),
+            effective_stack: 1500.0,
+            starting_pot: 300.0,
+            raise_cap: 1,
+            tournament: Some(crate::config::Tournament {
+                payouts: TOP_HEAVY.to_vec(),
+                stacks: T_STACKS.to_vec(),
+                seats: [0, 1],
+            }),
+            ..SolveConfig::default()
+        };
+        for p in [0u8, 1] {
+            let s = if p == 0 { &mut turn_icm.sizings.oop } else { &mut turn_icm.sizings.ip };
+            s.turn.bet = Sizings::new(&[50.0], true);
+            s.turn.raise = Sizings::new(&[100.0], true);
+            s.river.bet = Sizings::new(&[75.0], true);
+            s.river.raise = Sizings::new(&[100.0], true);
+        }
+
+        let cases: [(&str, SolveConfig, u64); 4] = [
+            ("river SNG bubble (TOP_HEAVY)", with_payouts(&TOP_HEAVY), 2_000),
+            ("river Satellite bubble (7x100)", with_payouts(&SATELLITE), 2_000),
+            ("river Covering bubble (1500 vs 2400)", with_table(&TOP_HEAVY, &COVERING), 2_000),
+            ("turn SNG bubble (TOP_HEAVY, 49 runouts)", turn_icm, 400),
+        ];
+
+        for (tag, cfg, iters) in cases {
+            let params = DcfrParams::from_config(&cfg);
+            let run = |mode: StorageMode, stoch: bool| {
+                let mut s = Solver::new_with_storage(NlheGame::new(&cfg).expect("builds"), mode);
+                s.set_stochastic_rounding(stoch);
+                s.run(iters, &params, 0, |_, _, _| {});
+                let e = s.exploitability();
+                let ev0 = s.expected_value(0);
+                let ev1 = s.expected_value(1);
+                let ps0 = s.game().ev_pot_share(0, ev0);
+                let ps1 = s.game().ev_pot_share(1, ev1);
+                (s, e, ev0, ev1, ps0, ps1)
+            };
+            let (sf, ef, f_ev0, f_ev1, f_ps0, f_ps1) = run(StorageMode::F32, false);
+            let (sd, ed, d_ev0, d_ev1, d_ps0, d_ps1) = run(StorageMode::I16, false);
+            let (ss, es, s_ev0, s_ev1, s_ps0, s_ps1) = run(StorageMode::I16, true);
+
+            let root_max_freq_diff = |a: &Solver<NlheGame>, b: &Solver<NlheGame>| -> f64 {
+                let g = a.game();
+                let sa = a.average_strategy(0);
+                let sb = b.average_strategy(0);
+                let nh = g.combo_count(0, 0);
+                let na = sa.len() / nh;
+                let w = g.root_weights(0);
+                let wsum: f64 = w.iter().map(|&x| x as f64).sum();
+                let mut worst = 0.0f64;
+                for act in 0..na {
+                    let fa: f64 =
+                        w.iter().enumerate().map(|(i, &wi)| wi as f64 * sa[act * nh + i] as f64).sum::<f64>() / wsum;
+                    let fb: f64 =
+                        w.iter().enumerate().map(|(i, &wi)| wi as f64 * sb[act * nh + i] as f64).sum::<f64>() / wsum;
+                    worst = worst.max((fa - fb).abs());
+                }
+                worst
+            };
+
+            let det_dfreq = root_max_freq_diff(&sf, &sd);
+            let sto_dfreq = root_max_freq_diff(&sf, &ss);
+            let pot = cfg.starting_pot as f32;
+            let det_dev = (d_ev0 - f_ev0).abs().max((d_ev1 - f_ev1).abs());
+            let sto_dev = (s_ev0 - f_ev0).abs().max((s_ev1 - f_ev1).abs());
+            println!(
+                "ICM i16 [{tag}] ({iters} iters, pot={pot}):\n  f32:       NashConv={:.4} ({:.4}% pot)  EV0={f_ev0:.4} (abs {f_ps0:.2})  EV1={f_ev1:.4} (abs {f_ps1:.2})\n  det-i16:   NashConv={:.4} ({:.4}% pot)  EV0={d_ev0:.4} (abs {d_ps0:.2})  EV1={d_ev1:.4} (abs {d_ps1:.2})  max|dEV|={det_dev:.4} ({:.4}% pot)  root dFreq={det_dfreq:.4}\n  stoch-i16: NashConv={:.4} ({:.4}% pot)  EV0={s_ev0:.4} (abs {s_ps0:.2})  EV1={s_ev1:.4} (abs {s_ps1:.2})  max|dEV|={sto_dev:.4} ({:.4}% pot)  root dFreq={sto_dfreq:.4}",
+                ef.chips,
+                ef.pct_of_pot,
+                ed.chips,
+                ed.pct_of_pot,
+                100.0 * det_dev / pot,
+                es.chips,
+                es.pct_of_pot,
+                100.0 * sto_dev / pot,
+            );
+            // Stochastic i16 must preserve tight ICM parity across all 4 tournament shapes:
+            // NashConv <= 0.35% pot, CSTE EV error <= 0.15% pot, root freq within 1.5 pp.
+            assert!(es.pct_of_pot < 0.35, "{tag}: stoch-i16 NashConv {}% pot too high", es.pct_of_pot);
+            assert!(
+                100.0 * sto_dev / pot < 0.15,
+                "{tag}: stoch-i16 CSTE EV error {} ({:.4}% pot) too high",
+                sto_dev,
+                100.0 * sto_dev / pot
+            );
+            assert!(sto_dfreq < 0.015, "{tag}: stoch-i16 root freq diff {sto_dfreq} too high");
+        }
+    }
 }

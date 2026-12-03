@@ -65,30 +65,64 @@ use crate::game::{Game, NodeInfo};
 /// on the sequential path, where rayon's fork overhead would swamp the subtree.
 pub const PAR_MIN_OUTCOMES: usize = 8;
 
-/// Discounting schedule. Defaults are the DCFR paper's recommended `1.5 / 0 / 2`.
+/// CFR update algorithm selectable on [`DcfrParams`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Algorithm {
+    /// Discounted CFR (Brown & Sandholm, AAAI 2019): `alpha=1.5, beta=0, gamma=2`.
+    #[default]
+    Dcfr,
+    /// CFR+ (Tammelin 2014): regrets floored at zero, quadratic strategy averaging.
+    CfrPlus,
+    /// Predictive CFR+ (Farina, Kroer & Sandholm, NeurIPS 2021): CFR+ flooring with
+    /// the previous iteration's instantaneous regret added as a prediction during
+    /// regret matching.
+    PcfrPlus,
+}
+
+/// Discounting schedule and algorithm choice. Defaults are DCFR (`1.5 / 0 / 2`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DcfrParams {
-    /// Exponent on the discount applied to **positive** cumulative regret.
+    /// Exponent on the discount applied to **positive** cumulative regret (DCFR).
     pub alpha: f64,
-    /// Exponent on the discount applied to **negative** cumulative regret.
+    /// Exponent on the discount applied to **negative** cumulative regret (DCFR).
     pub beta: f64,
     /// Exponent on the discount applied to the cumulative strategy.
     pub gamma: f64,
     /// CFR+/DCFR+ style flag: clamp cumulative regret at zero right after each update,
-    /// so a negative regret never has to be climbed back out of. Off by default.
+    /// so a negative regret never has to be climbed back out of. Off by default for DCFR;
+    /// always active for [`Algorithm::CfrPlus`] and [`Algorithm::PcfrPlus`].
     pub floor_regrets_at_zero: bool,
+    /// CFR update algorithm (`Dcfr`, `CfrPlus`, or `PcfrPlus`).
+    pub algorithm: Algorithm,
 }
 
 impl Default for DcfrParams {
     fn default() -> Self {
-        DcfrParams { alpha: 1.5, beta: 0.0, gamma: 2.0, floor_regrets_at_zero: false }
+        DcfrParams { alpha: 1.5, beta: 0.0, gamma: 2.0, floor_regrets_at_zero: false, algorithm: Algorithm::Dcfr }
     }
 }
 
 impl DcfrParams {
     /// Reads `alpha`/`beta`/`gamma`/`regret_floor` off a [`SolveConfig`].
     pub fn from_config(cfg: &SolveConfig) -> Self {
-        DcfrParams { alpha: cfg.alpha, beta: cfg.beta, gamma: cfg.gamma, floor_regrets_at_zero: cfg.regret_floor }
+        DcfrParams {
+            alpha: cfg.alpha,
+            beta: cfg.beta,
+            gamma: cfg.gamma,
+            floor_regrets_at_zero: cfg.regret_floor,
+            algorithm: Algorithm::Dcfr,
+        }
+    }
+
+    /// Standard CFR+ parameters (`pos=1, neg=0, gamma=2`, zero regret floor).
+    pub fn cfr_plus() -> Self {
+        DcfrParams { alpha: 1.5, beta: 0.0, gamma: 2.0, floor_regrets_at_zero: true, algorithm: Algorithm::CfrPlus }
+    }
+
+    /// Standard Predictive CFR+ (PCFR+) parameters (`pos=1, neg=0, gamma=2`, zero regret floor).
+    pub fn pcfr_plus() -> Self {
+        DcfrParams { alpha: 1.5, beta: 0.0, gamma: 2.0, floor_regrets_at_zero: true, algorithm: Algorithm::PcfrPlus }
     }
 }
 
@@ -274,7 +308,66 @@ fn encode(src: &[f32], dst: &mut [i16]) -> f32 {
     scale
 }
 
-/// Inverse of [`encode`].
+/// Fast deterministic SplitMix64 mixing step for reproducible stochastic `i16` rounding.
+#[inline(always)]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Derives a thread-count-independent seed from `(iteration, node, array_tag)`.
+#[inline(always)]
+fn stochastic_seed(iteration: u64, node: u32, tag: u64) -> u64 {
+    let mut s = iteration.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (node as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ tag;
+    splitmix64(&mut s)
+}
+
+const SEED_TAG_REGRETS: u64 = 0xA11C_E5E1_0000_0001;
+const SEED_TAG_STRAT: u64 = 0x57A7_5EED_0000_0002;
+const SEED_TAG_PREDS: u64 = 0x9ED1_C701_0000_0003;
+const SEED_TAG_DISCOUNT: u64 = 0xD15C_0001_0000_0004;
+
+/// Deterministic reproducible stochastic quantization of `src` into `dst`.
+///
+/// Each entry rounds to `floor(x) + 1` with probability `x - floor(x)` and `floor(x)`
+/// otherwise, using a deterministic 64-bit LCG stream seeded via [`splitmix64`] from
+/// `seed` (derived from `(iteration, node_id, array_tag)` so results are 100%
+/// thread-count independent and bit-identical between parallel and sequential builds).
+/// Unbiased (`E[q] = x`) with zero jitter on exact integers (including `0.0` and
+/// `±32767`), eliminating the deterministic rounding stall floor when instantaneous
+/// regret deltas drop below half a quantization step.
+#[inline]
+fn encode_stochastic(src: &[f32], dst: &mut [i16], mut state: u64) -> f32 {
+    debug_assert_eq!(src.len(), dst.len());
+    let mut scale = 0.0f32;
+    for &v in src {
+        let a = v.abs();
+        if a > scale {
+            scale = a;
+        }
+    }
+    if scale == 0.0 {
+        dst.fill(0);
+        return 0.0;
+    }
+    let inv = Q_MAX / scale;
+    const INV_2_24: f32 = 1.0 / 16_777_216.0;
+    for (d, &v) in dst.iter_mut().zip(src) {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        let x = v * inv;
+        let lo = x.floor();
+        let frac = x - lo;
+        let u = (state >> 40) as f32 * INV_2_24;
+        let q = if u < frac { lo + 1.0 } else { lo };
+        *d = q.clamp(-Q_MAX, Q_MAX) as i16;
+    }
+    scale
+}
+
+/// Inverse of [`encode`] and [`encode_stochastic`].
 #[inline]
 fn decode(src: &[i16], scale: f32, dst: &mut [f32]) {
     debug_assert_eq!(src.len(), dst.len());
@@ -382,12 +475,15 @@ impl Array {
     }
 
     /// Writes `src` back into `node`'s region starting at `off`, refreshing the scale.
-    fn encode_from(&mut self, node: u32, off: usize, src: &[f32]) {
+    fn encode_from(&mut self, node: u32, off: usize, src: &[f32], stochastic_seed: Option<u64>) {
         let n = src.len();
         match self {
             Array::F32(v) => v[off..off + n].copy_from_slice(src),
             Array::I16 { data, scales } => {
-                scales[node as usize] = encode(src, &mut data[off..off + n]);
+                scales[node as usize] = match stochastic_seed {
+                    Some(seed) => encode_stochastic(src, &mut data[off..off + n], seed),
+                    None => encode(src, &mut data[off..off + n]),
+                };
             }
         }
     }
@@ -436,20 +532,24 @@ impl ArrayPtr {
     /// # Safety
     /// As [`ArrayPtr::direct`].
     #[inline]
-    unsafe fn store(&self, node: u32, off: usize, src: &[f32]) {
+    unsafe fn store(&self, node: u32, off: usize, src: &[f32], seed: Option<u64>) {
         let n = src.len();
         match *self {
             ArrayPtr::F32(p) => {
                 slice::from_raw_parts_mut(p.add(off), n).copy_from_slice(src);
             }
             ArrayPtr::I16 { data, scales } => {
-                *scales.add(node as usize) = encode(src, slice::from_raw_parts_mut(data.add(off), n));
+                let dst = slice::from_raw_parts_mut(data.add(off), n);
+                *scales.add(node as usize) = match seed {
+                    Some(s) => encode_stochastic(src, dst, s),
+                    None => encode(src, dst),
+                };
             }
         }
     }
 }
 
-/// Shared handle on the solver's two per-node storage arrays, handed by value to
+/// Shared handle on the solver's per-node storage arrays, handed by value to
 /// parallel subtree tasks.
 ///
 /// # Why raw pointers, and why this is sound
@@ -457,7 +557,7 @@ impl ArrayPtr {
 /// A `&mut [f32]` cannot be split across chance outcomes with `split_at_mut` — the
 /// regions a subtree touches are scattered by node id, not contiguous — and a
 /// `Mutex`/`RefCell` per node in the hot path would cost more than the parallelism buys.
-/// So the two arrays travel as raw pointers and every access materializes a `&mut [f32]`
+/// So the arrays travel as raw pointers and every access materializes a `&mut [f32]`
 /// covering **one decision node's region only** (`offsets[node] .. + sizes[node]`).
 ///
 /// Those per-node regions never alias across concurrent tasks:
@@ -484,6 +584,8 @@ impl ArrayPtr {
 pub(crate) struct Store {
     regrets: ArrayPtr,
     strat: ArrayPtr,
+    /// Optional last-iteration instantaneous regrets for [`Algorithm::PcfrPlus`].
+    preds: Option<ArrayPtr>,
     len: usize,
 }
 
@@ -492,10 +594,13 @@ unsafe impl Send for Store {}
 unsafe impl Sync for Store {}
 
 impl Store {
-    fn new(regrets: &mut Array, strat: &mut Array) -> Store {
+    fn new(regrets: &mut Array, strat: &mut Array, preds: Option<&mut Array>) -> Store {
         debug_assert_eq!(regrets.entries(), strat.entries());
+        if let Some(p) = preds.as_ref() {
+            debug_assert_eq!(regrets.entries(), p.entries());
+        }
         let len = regrets.entries();
-        Store { regrets: regrets.ptr(), strat: strat.ptr(), len }
+        Store { regrets: regrets.ptr(), strat: strat.ptr(), preds: preds.map(Array::ptr), len }
     }
 
     /// Cumulative regret for one node's region, borrowed in place. `None` when the
@@ -515,6 +620,14 @@ impl Store {
     unsafe fn strat(&self, off: usize, n: usize) -> Option<&'static mut [f32]> {
         debug_assert!(off + n <= self.len);
         self.strat.direct(off, n)
+    }
+
+    /// Instantaneous regret prediction for one node's region (`PcfrPlus` only).
+    /// Same contract as [`Store::regrets`].
+    #[inline]
+    unsafe fn preds(&self, off: usize, n: usize) -> Option<&'static mut [f32]> {
+        debug_assert!(off + n <= self.len);
+        self.preds?.direct(off, n)
     }
 }
 
@@ -606,6 +719,115 @@ pub(crate) fn regret_matching(regrets: &[f32], n_act: usize, n_combo: usize, out
                     for a in 0..n_act {
                         let r = regrets[a * n_combo + i];
                         out[a * n_combo + i] = if r > 0.0 { r * inv } else { 0.0 };
+                    }
+                } else {
+                    for a in 0..n_act {
+                        out[a * n_combo + i] = uniform;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Predictive regret matching for [`Algorithm::PcfrPlus`]:
+/// `sigma(a) ∝ max(R(a) + pred(a), 0)`, uniform when no action has positive predicted
+/// regret. Specialized for 2, 3, and 4 actions with contiguous per-action slices.
+pub(crate) fn regret_matching_predictive(
+    regrets: &[f32],
+    preds: &[f32],
+    n_act: usize,
+    n_combo: usize,
+    out: &mut [f32],
+) {
+    let uniform = 1.0 / n_act as f32;
+    match n_act {
+        2 => {
+            let (r0, r1) = regrets[..2 * n_combo].split_at(n_combo);
+            let (pr0, pr1) = preds[..2 * n_combo].split_at(n_combo);
+            let (o0, o1) = out[..2 * n_combo].split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = (r0[i] + pr0[i]).max(0.0);
+                let p1 = (r1[i] + pr1[i]).max(0.0);
+                let sum = p0 + p1;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                }
+            }
+        }
+        3 => {
+            let (r0, rest) = regrets[..3 * n_combo].split_at(n_combo);
+            let (r1, r2) = rest.split_at(n_combo);
+            let (pr0, prest) = preds[..3 * n_combo].split_at(n_combo);
+            let (pr1, pr2) = prest.split_at(n_combo);
+            let (o0, rest) = out[..3 * n_combo].split_at_mut(n_combo);
+            let (o1, o2) = rest.split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = (r0[i] + pr0[i]).max(0.0);
+                let p1 = (r1[i] + pr1[i]).max(0.0);
+                let p2 = (r2[i] + pr2[i]).max(0.0);
+                let sum = (p0 + p1) + p2;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                    o2[i] = p2 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                    o2[i] = uniform;
+                }
+            }
+        }
+        4 => {
+            let (r0, rest) = regrets[..4 * n_combo].split_at(n_combo);
+            let (r1, rest) = rest.split_at(n_combo);
+            let (r2, r3) = rest.split_at(n_combo);
+            let (pr0, prest) = preds[..4 * n_combo].split_at(n_combo);
+            let (pr1, prest) = prest.split_at(n_combo);
+            let (pr2, pr3) = prest.split_at(n_combo);
+            let (o0, rest) = out[..4 * n_combo].split_at_mut(n_combo);
+            let (o1, rest) = rest.split_at_mut(n_combo);
+            let (o2, o3) = rest.split_at_mut(n_combo);
+            for i in 0..n_combo {
+                let p0 = (r0[i] + pr0[i]).max(0.0);
+                let p1 = (r1[i] + pr1[i]).max(0.0);
+                let p2 = (r2[i] + pr2[i]).max(0.0);
+                let p3 = (r3[i] + pr3[i]).max(0.0);
+                let sum = ((p0 + p1) + p2) + p3;
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    o0[i] = p0 * inv;
+                    o1[i] = p1 * inv;
+                    o2[i] = p2 * inv;
+                    o3[i] = p3 * inv;
+                } else {
+                    o0[i] = uniform;
+                    o1[i] = uniform;
+                    o2[i] = uniform;
+                    o3[i] = uniform;
+                }
+            }
+        }
+        _ => {
+            for i in 0..n_combo {
+                let mut sum = 0.0f32;
+                for a in 0..n_act {
+                    let v = regrets[a * n_combo + i] + preds[a * n_combo + i];
+                    if v > 0.0 {
+                        sum += v;
+                    }
+                }
+                if sum > 0.0 {
+                    let inv = 1.0 / sum;
+                    for a in 0..n_act {
+                        let v = regrets[a * n_combo + i] + preds[a * n_combo + i];
+                        out[a * n_combo + i] = if v > 0.0 { v * inv } else { 0.0 };
                     }
                 } else {
                     for a in 0..n_act {
@@ -712,7 +934,42 @@ fn accumulate(regrets: &mut [f32], strat: &mut [f32], buf: &mut [f32], s: Slots,
     }
 }
 
-/// Vector-form DCFR solver over any [`Game`].
+/// Hero-decision update for [`Algorithm::PcfrPlus`]: computes node value into
+/// `buf[out..]`, records instantaneous regret into `preds` as next iteration's
+/// prediction, updates `regrets` with zero-flooring, and accumulates `strat`.
+#[inline]
+fn accumulate_pcfr(
+    regrets: &mut [f32],
+    strat: &mut [f32],
+    preds: &mut [f32],
+    buf: &mut [f32],
+    s: Slots,
+    hn: usize,
+    n_act: usize,
+) {
+    let Slots { sig, evs, out, h_off } = s;
+    node_value(buf, s, hn, n_act);
+    let out_s = &buf[out..out + hn];
+    let h_s = &buf[h_off..h_off + hn];
+    for a in 0..n_act {
+        let ev_a = &buf[evs + a * hn..evs + (a + 1) * hn];
+        let sig_a = &buf[sig + a * hn..sig + (a + 1) * hn];
+        let reg_a = &mut regrets[a * hn..(a + 1) * hn];
+        let st_a = &mut strat[a * hn..(a + 1) * hn];
+        let pr_a = &mut preds[a * hn..(a + 1) * hn];
+        for (((((r, st), pr), &ev), &ov), (&hv, &sv)) in
+            reg_a.iter_mut().zip(st_a.iter_mut()).zip(pr_a.iter_mut()).zip(ev_a).zip(out_s).zip(h_s.iter().zip(sig_a))
+        {
+            let inst = ev - ov;
+            *pr = inst;
+            let nr = *r + inst;
+            *r = if nr > 0.0 { nr } else { 0.0 };
+            *st += hv * sv;
+        }
+    }
+}
+
+/// Vector-form DCFR / CFR+ / PCFR+ solver over any [`Game`].
 pub struct Solver<G: Game> {
     game: G,
     /// Per node: start index into `regrets`/`strat_sum`, or `u32::MAX` for non-decision.
@@ -721,11 +978,17 @@ pub struct Solver<G: Game> {
     sizes: Vec<u32>,
     regrets: Array,
     strat_sum: Array,
+    /// Lazily allocated instantaneous-regret prediction array for [`Algorithm::PcfrPlus`].
+    /// Remains `None` (zero bytes) under DCFR and CFR+.
+    preds: Option<Array>,
     scratch: Scratch,
     /// `f32` staging for whole-array passes and for the traversal's region codec.
     /// Grows to the largest region once and then stays put; unused in `f32` mode.
     codec: Vec<f32>,
     mode: StorageMode,
+    /// When true under [`StorageMode::I16`], uses deterministic reproducible stochastic
+    /// rounding seeded per `(iteration, node, array)` instead of nearest-integer rounding.
+    stochastic_rounding: bool,
     iteration: u64,
 }
 
@@ -778,9 +1041,11 @@ impl<G: Game> Solver<G> {
             sizes,
             regrets: Array::new(mode, total, n),
             strat_sum: Array::new(mode, total, n),
+            preds: None,
             scratch: Scratch::new(),
             codec: Vec::new(),
             mode,
+            stochastic_rounding: false,
             iteration: 0,
         }
     }
@@ -794,15 +1059,26 @@ impl<G: Game> Solver<G> {
         self.iteration
     }
 
-    /// How the two big arrays are stored.
+    /// How the per-node arrays are stored.
     pub fn storage_mode(&self) -> StorageMode {
         self.mode
     }
 
-    /// Bytes held by the cumulative-regret and cumulative-strategy arrays, scale tables
-    /// included. This is the number the [`StorageMode`] choice moves.
+    /// Enables or disables deterministic reproducible stochastic rounding when writing
+    /// [`StorageMode::I16`] regions. No-op under [`StorageMode::F32`].
+    pub fn set_stochastic_rounding(&mut self, enabled: bool) {
+        self.stochastic_rounding = enabled;
+    }
+
+    /// Whether deterministic stochastic rounding is enabled for [`StorageMode::I16`].
+    pub fn stochastic_rounding(&self) -> bool {
+        self.stochastic_rounding
+    }
+
+    /// Bytes held by the solver's per-node accumulator arrays (`regrets`, `strat_sum`,
+    /// and `preds` when running PCFR+), scale tables included.
     pub fn storage_bytes(&self) -> usize {
-        self.regrets.bytes() + self.strat_sum.bytes()
+        self.regrets.bytes() + self.strat_sum.bytes() + self.preds.as_ref().map_or(0, Array::bytes)
     }
 
     /// Entries in each of the two arrays (`sum of num_actions * combo_count` over
@@ -876,12 +1152,26 @@ impl<G: Game> Solver<G> {
         Ok(solver)
     }
 
-    /// DCFR discounting, applied once per full iteration `t` (1-based):
-    /// positive regrets by `t^a / (t^a + 1)`, negative by `t^b / (t^b + 1)`, and the
-    /// cumulative strategy by `(t / (t + 1))^g` so that iteration `t`'s contribution
-    /// carries weight proportional to `t^g`.
+    /// Strategy and regret discounting, applied once per full iteration `t` (1-based).
+    ///
+    /// - Under [`Algorithm::Dcfr`]: positive regrets by `t^a / (t^a + 1)`, negative by
+    ///   `t^b / (t^b + 1)`, and cumulative strategy by `(t / (t + 1))^g`.
+    /// - Under [`Algorithm::CfrPlus`] and [`Algorithm::PcfrPlus`]: regrets are already
+    ///   floored at zero during [`accumulate`] / [`accumulate_pcfr`] and stay undiscounted
+    ///   (`pos = 1, neg = 0`), so only cumulative strategy is scaled by `(t / (t + 1))^g`
+    ///   — skipping the regret-array pass entirely.
     fn discount(&mut self, params: &DcfrParams) {
         let t = self.iteration as f64;
+        let strat = (t / (t + 1.0)).powf(params.gamma) as f32;
+
+        // The strategy discount is one positive factor for every entry, so compressed it
+        // is a pure scale-table multiply — exact, and no requantization.
+        self.strat_sum.scale_all(strat);
+
+        if matches!(params.algorithm, Algorithm::CfrPlus | Algorithm::PcfrPlus) {
+            return;
+        }
+
         let pos = {
             let ta = t.powf(params.alpha);
             (ta / (ta + 1.0)) as f32
@@ -890,11 +1180,6 @@ impl<G: Game> Solver<G> {
             let tb = t.powf(params.beta);
             (tb / (tb + 1.0)) as f32
         };
-        let strat = (t / (t + 1.0)).powf(params.gamma) as f32;
-
-        // The strategy discount is one positive factor for every entry, so compressed it
-        // is a pure scale-table multiply — exact, and no requantization.
-        self.strat_sum.scale_all(strat);
 
         // Regrets take different factors either side of zero, so they need the values.
         if let Array::F32(r) = &mut self.regrets {
@@ -914,6 +1199,56 @@ impl<G: Game> Solver<G> {
         }
         // Compressed: the scale is per region, so go region by region — decode, apply
         // exactly the same `f32` multiply, encode back with a refreshed scale.
+        // Because every decision node owns a disjoint slice `off..off+size` in `data`
+        // and its own `scales[node]` slot (and `stochastic_seed` depends only on
+        // `(iter, node, tag)`), parallelizing over nodes is 100% bit-identical across
+        // any thread count.
+        let iter = self.iteration;
+        let stochastic = self.stochastic_rounding;
+        #[cfg(feature = "parallel")]
+        if self.regrets.entries() >= 65_536 {
+            let ptr = self.regrets.ptr();
+            // Wrapper so raw pointers can cross the rayon closure under the disjointness
+            // invariant established in `Solver::new_with_storage`.
+            #[derive(Clone, Copy)]
+            struct SendPtr(ArrayPtr);
+            impl SendPtr {
+                #[inline(always)]
+                fn ptr(self) -> ArrayPtr {
+                    self.0
+                }
+            }
+            // SAFETY: each `node` owns disjoint `[offsets[node]..+sizes[node])` and
+            // `scales[node]`, and each node index appears once in `0..n_nodes`.
+            unsafe impl Send for SendPtr {}
+            unsafe impl Sync for SendPtr {}
+            let sp = SendPtr(ptr);
+            let offsets = &self.offsets;
+            let sizes = &self.sizes;
+            let n_nodes = sizes.len();
+            (0..n_nodes).into_par_iter().for_each_init(Vec::<f32>::new, |buf, node| {
+                let size = sizes[node] as usize;
+                if size == 0 {
+                    return;
+                }
+                let off = offsets[node] as usize;
+                if buf.len() < size {
+                    buf.resize(size, 0.0);
+                }
+                let region = &mut buf[..size];
+                let seed = stochastic.then(|| stochastic_seed(iter, node as u32, SEED_TAG_DISCOUNT));
+                let arr = sp.ptr();
+                // SAFETY: disjoint per-node region and scale slot.
+                unsafe {
+                    arr.load(node as u32, off, region);
+                    for r in region.iter_mut() {
+                        *r *= if *r > 0.0 { pos } else { neg };
+                    }
+                    arr.store(node as u32, off, region, seed);
+                }
+            });
+            return;
+        }
         for node in 0..self.sizes.len() {
             let size = self.sizes[node] as usize;
             if size == 0 {
@@ -928,7 +1263,8 @@ impl<G: Game> Solver<G> {
             for r in buf.iter_mut() {
                 *r *= if *r > 0.0 { pos } else { neg };
             }
-            self.regrets.encode_from(node as u32, off, buf);
+            let seed = stochastic.then(|| stochastic_seed(iter, node as u32, SEED_TAG_DISCOUNT));
+            self.regrets.encode_from(node as u32, off, buf, seed);
         }
     }
 }
@@ -1057,6 +1393,10 @@ impl<G: Game + Sync> Solver<G> {
         let hn = self.game.combo_count(root, hero);
         let on = self.game.combo_count(root, opp);
 
+        if params.algorithm == Algorithm::PcfrPlus && self.preds.is_none() {
+            self.preds = Some(Array::new(self.mode, self.regrets.entries(), self.offsets.len()));
+        }
+
         self.scratch.top = 0;
         let h_off = self.scratch.alloc(hn);
         let o_off = self.scratch.alloc(on);
@@ -1064,7 +1404,9 @@ impl<G: Game + Sync> Solver<G> {
         self.scratch.buf[h_off..h_off + hn].copy_from_slice(self.game.root_weights(hero));
         self.scratch.buf[o_off..o_off + on].copy_from_slice(self.game.root_weights(opp));
 
-        let store = Store::new(&mut self.regrets, &mut self.strat_sum);
+        let preds_opt = if params.algorithm == Algorithm::PcfrPlus { self.preds.as_mut() } else { None };
+        let store = Store::new(&mut self.regrets, &mut self.strat_sum, preds_opt);
+        let floor = params.floor_regrets_at_zero || params.algorithm != Algorithm::Dcfr;
         let mut ctx = Cfr {
             game: &self.game,
             store,
@@ -1072,7 +1414,9 @@ impl<G: Game + Sync> Solver<G> {
             sizes: &self.sizes,
             scratch: &mut self.scratch,
             dec: &mut self.codec,
-            floor: params.floor_regrets_at_zero,
+            floor,
+            stochastic: self.stochastic_rounding,
+            iteration: self.iteration,
             fork: true,
         };
         ctx.walk(root, hero, h_off, hn, o_off, on, out);
@@ -1259,6 +1603,8 @@ struct Cfr<'a, G: Game> {
     /// it needs no stack discipline. Stays empty in `f32` mode.
     dec: &'a mut Vec<f32>,
     floor: bool,
+    stochastic: bool,
+    iteration: u64,
     /// Whether this context is still allowed to fork at a chance node. True on the main
     /// thread, false inside a task — only the outermost chance node on a path forks, so
     /// there is exactly one fork level and the disjointness argument in [`Store`] holds.
@@ -1308,7 +1654,8 @@ impl<G: Game + Sync> Cfr<'_, G> {
                 // solved once in its own arena and node-disjoint storage slice, then
                 // expanded back across all `num_outcomes` in ascending card order.
                 let num_canon = g.chance_canonical_count(node);
-                let (store, offsets, sizes, floor) = (self.store, self.offsets, self.sizes, self.floor);
+                let (store, offsets, sizes, floor, stochastic, iteration) =
+                    (self.store, self.offsets, self.sizes, self.floor, self.stochastic, self.iteration);
                 let parent: &[f32] = &self.scratch.buf;
                 let results: Vec<Vec<f32>> = (0..num_canon)
                     .into_par_iter()
@@ -1329,7 +1676,18 @@ impl<G: Game + Sync> Cfr<'_, G> {
                             for (t, &p) in map_o.iter().enumerate() {
                                 sc.buf[co + t] = parent[o_off + p as usize] * edge.weight;
                             }
-                            let mut ctx = Cfr { game: g, store, offsets, sizes, scratch: sc, dec, floor, fork: false };
+                            let mut ctx = Cfr {
+                                game: g,
+                                store,
+                                offsets,
+                                sizes,
+                                scratch: sc,
+                                dec,
+                                floor,
+                                stochastic,
+                                iteration,
+                                fork: false,
+                            };
                             ctx.walk(edge.child, hero, ch, chn, co, con, cout);
                             sc.buf[cout..cout + chn].to_vec()
                         },
@@ -1426,18 +1784,44 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     Some(lock) => self.scratch.buf[sig..sig + size].copy_from_slice(lock),
                     // SAFETY: `off..off + size` is exactly this node's own region, and
                     // this task is the only one that reaches this node (see `Store`).
-                    None => match unsafe { store.regrets(off, size) } {
-                        Some(regrets) => {
+                    None => match unsafe { (store.regrets(off, size), store.preds(off, size)) } {
+                        (Some(regrets), Some(preds)) => regret_matching_predictive(
+                            regrets,
+                            preds,
+                            num_actions,
+                            hn,
+                            &mut self.scratch.buf[sig..sig + size],
+                        ),
+                        (Some(regrets), None) => {
                             regret_matching(regrets, num_actions, hn, &mut self.scratch.buf[sig..sig + size])
                         }
-                        None => {
+                        _ => {
                             let dec = &mut *self.dec;
-                            if dec.len() < size {
-                                dec.resize(size, 0.0);
+                            if let Some(preds_ptr) = store.preds {
+                                if dec.len() < 2 * size {
+                                    dec.resize(2 * size, 0.0);
+                                }
+                                let (r, p) = dec[..2 * size].split_at_mut(size);
+                                // SAFETY: as above.
+                                unsafe {
+                                    store.regrets.load(node, off, r);
+                                    preds_ptr.load(node, off, p);
+                                }
+                                regret_matching_predictive(
+                                    r,
+                                    p,
+                                    num_actions,
+                                    hn,
+                                    &mut self.scratch.buf[sig..sig + size],
+                                );
+                            } else {
+                                if dec.len() < size {
+                                    dec.resize(size, 0.0);
+                                }
+                                // SAFETY: as above.
+                                unsafe { store.regrets.load(node, off, &mut dec[..size]) };
+                                regret_matching(&dec[..size], num_actions, hn, &mut self.scratch.buf[sig..sig + size]);
                             }
-                            // SAFETY: as above.
-                            unsafe { store.regrets.load(node, off, &mut dec[..size]) };
-                            regret_matching(&dec[..size], num_actions, hn, &mut self.scratch.buf[sig..sig + size]);
                         }
                     },
                 }
@@ -1467,9 +1851,19 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     return;
                 }
                 // SAFETY: as above — this node's own region, reached by this task only.
-                match unsafe { (store.regrets(off, size), store.strat(off, size)) } {
-                    // `f32`: update the arrays in place, no copies.
-                    (Some(regrets), Some(strat)) => accumulate(
+                match unsafe { (store.regrets(off, size), store.strat(off, size), store.preds(off, size)) } {
+                    // `f32` PCFR+: update all three arrays in place, no copies.
+                    (Some(regrets), Some(strat), Some(preds)) => accumulate_pcfr(
+                        regrets,
+                        strat,
+                        preds,
+                        &mut self.scratch.buf,
+                        Slots { sig, evs, out, h_off },
+                        hn,
+                        num_actions,
+                    ),
+                    // `f32` DCFR / CFR+: update the two arrays in place, no copies.
+                    (Some(regrets), Some(strat), None) => accumulate(
                         regrets,
                         strat,
                         &mut self.scratch.buf,
@@ -1478,32 +1872,65 @@ impl<G: Game + Sync> Cfr<'_, G> {
                         num_actions,
                         self.floor,
                     ),
-                    // `i16`: decode both regions, run the identical `f32` update on the
-                    // decoded copies, encode back with refreshed scales.
+                    // `i16`: decode regions, run the identical `f32` update on decoded
+                    // copies, encode back with refreshed scales (deterministic or seeded
+                    // reproducible stochastic rounding).
                     _ => {
                         let dec = &mut *self.dec;
-                        if dec.len() < 2 * size {
-                            dec.resize(2 * size, 0.0);
-                        }
-                        let (r, s) = dec[..2 * size].split_at_mut(size);
-                        // SAFETY: as above.
-                        unsafe {
-                            store.regrets.load(node, off, r);
-                            store.strat.load(node, off, s);
-                        }
-                        accumulate(
-                            r,
-                            s,
-                            &mut self.scratch.buf,
-                            Slots { sig, evs, out, h_off },
-                            hn,
-                            num_actions,
-                            self.floor,
-                        );
-                        // SAFETY: as above.
-                        unsafe {
-                            store.regrets.store(node, off, r);
-                            store.strat.store(node, off, s);
+                        let r_seed = self.stochastic.then(|| stochastic_seed(self.iteration, node, SEED_TAG_REGRETS));
+                        let s_seed = self.stochastic.then(|| stochastic_seed(self.iteration, node, SEED_TAG_STRAT));
+                        if let Some(preds_ptr) = store.preds {
+                            let p_seed = self.stochastic.then(|| stochastic_seed(self.iteration, node, SEED_TAG_PREDS));
+                            if dec.len() < 3 * size {
+                                dec.resize(3 * size, 0.0);
+                            }
+                            let (r, rest) = dec[..3 * size].split_at_mut(size);
+                            let (s, p) = rest.split_at_mut(size);
+                            // SAFETY: as above.
+                            unsafe {
+                                store.regrets.load(node, off, r);
+                                store.strat.load(node, off, s);
+                                preds_ptr.load(node, off, p);
+                            }
+                            accumulate_pcfr(
+                                r,
+                                s,
+                                p,
+                                &mut self.scratch.buf,
+                                Slots { sig, evs, out, h_off },
+                                hn,
+                                num_actions,
+                            );
+                            // SAFETY: as above.
+                            unsafe {
+                                store.regrets.store(node, off, r, r_seed);
+                                store.strat.store(node, off, s, s_seed);
+                                preds_ptr.store(node, off, p, p_seed);
+                            }
+                        } else {
+                            if dec.len() < 2 * size {
+                                dec.resize(2 * size, 0.0);
+                            }
+                            let (r, s) = dec[..2 * size].split_at_mut(size);
+                            // SAFETY: as above.
+                            unsafe {
+                                store.regrets.load(node, off, r);
+                                store.strat.load(node, off, s);
+                            }
+                            accumulate(
+                                r,
+                                s,
+                                &mut self.scratch.buf,
+                                Slots { sig, evs, out, h_off },
+                                hn,
+                                num_actions,
+                                self.floor,
+                            );
+                            // SAFETY: as above.
+                            unsafe {
+                                store.regrets.store(node, off, r, r_seed);
+                                store.strat.store(node, off, s, s_seed);
+                            }
                         }
                     }
                 }
@@ -1511,6 +1938,7 @@ impl<G: Game + Sync> Cfr<'_, G> {
             }
             NodeInfo::Decision { player, num_actions } => {
                 debug_assert_eq!(player, 1 - hero);
+                let store = self.store;
                 let off = self.offsets[node as usize] as usize;
                 let size = self.region(node, num_actions * on);
                 let base = self.scratch.top;
@@ -1521,19 +1949,44 @@ impl<G: Game + Sync> Cfr<'_, G> {
                     // one. Nothing is written back either way on this branch.
                     Some(lock) => self.scratch.buf[sig..sig + size].copy_from_slice(lock),
                     // SAFETY: read-only use of this node's own region; see `Store`.
-                    None => match unsafe { self.store.regrets(off, size) } {
-                        Some(regrets) => {
+                    None => match unsafe { (store.regrets(off, size), store.preds(off, size)) } {
+                        (Some(regrets), Some(preds)) => regret_matching_predictive(
+                            regrets,
+                            preds,
+                            num_actions,
+                            on,
+                            &mut self.scratch.buf[sig..sig + size],
+                        ),
+                        (Some(regrets), None) => {
                             regret_matching(regrets, num_actions, on, &mut self.scratch.buf[sig..sig + size])
                         }
-                        None => {
-                            let store = self.store;
+                        _ => {
                             let dec = &mut *self.dec;
-                            if dec.len() < size {
-                                dec.resize(size, 0.0);
+                            if let Some(preds_ptr) = store.preds {
+                                if dec.len() < 2 * size {
+                                    dec.resize(2 * size, 0.0);
+                                }
+                                let (r, p) = dec[..2 * size].split_at_mut(size);
+                                // SAFETY: as above.
+                                unsafe {
+                                    store.regrets.load(node, off, r);
+                                    preds_ptr.load(node, off, p);
+                                }
+                                regret_matching_predictive(
+                                    r,
+                                    p,
+                                    num_actions,
+                                    on,
+                                    &mut self.scratch.buf[sig..sig + size],
+                                );
+                            } else {
+                                if dec.len() < size {
+                                    dec.resize(size, 0.0);
+                                }
+                                // SAFETY: as above.
+                                unsafe { store.regrets.load(node, off, &mut dec[..size]) };
+                                regret_matching(&dec[..size], num_actions, on, &mut self.scratch.buf[sig..sig + size]);
                             }
-                            // SAFETY: as above.
-                            unsafe { store.regrets.load(node, off, &mut dec[..size]) };
-                            regret_matching(&dec[..size], num_actions, on, &mut self.scratch.buf[sig..sig + size]);
                         }
                     },
                 }
@@ -1652,14 +2105,14 @@ mod compressed_tests {
     fn i16_region_write_refreshes_the_scale() {
         let mut regrets = Array::new(StorageMode::I16, 8, 2);
         let mut strat = Array::new(StorageMode::I16, 8, 2);
-        let store = Store::new(&mut regrets, &mut strat);
+        let store = Store::new(&mut regrets, &mut strat, None);
         let mut back = [0.0f32; 4];
 
         // Node 1 owns entries 4..8. Write a small region, then one 1000x larger.
         for src in [[0.5f32, -0.25, 0.125, 0.0], [500.0, -250.0, 125.0, 0.0]] {
             // SAFETY: this is node 1's own region and nothing else refers to it.
             unsafe {
-                store.regrets.store(1, 4, &src);
+                store.regrets.store(1, 4, &src, None);
                 store.regrets.load(1, 4, &mut back);
             }
             let err = src.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
@@ -1956,6 +2409,104 @@ mod compressed_tests {
             }
         }
     }
+
+    #[test]
+    fn cfr_plus_and_pcfr_plus_converge_and_match_equilibrium_ev() {
+        let cfg = small_flop_cfg();
+        let mut ref_solver = Solver::new(NlheGame::new(&cfg).expect("game builds"));
+        ref_solver.run(200, &DcfrParams::from_config(&cfg), 0, |_, _, _| {});
+        let ref_ev = ref_solver.expected_value(0);
+
+        for (tag, params) in [("cfr+", DcfrParams::cfr_plus()), ("pcfr+", DcfrParams::pcfr_plus())] {
+            let mut s = Solver::new(NlheGame::new(&cfg).expect("game builds"));
+            s.run(250, &params, 0, |_, _, _| {});
+            let e = s.exploitability();
+            let ev0 = s.expected_value(0);
+            let ev1 = s.expected_value(1);
+            println!(
+                "{tag}: 250 iters  expl={:.6} ({:.4}% pot)  EV0={ev0:.6} (ref {ref_ev:.6})  sum={:.6}  storage={} B",
+                e.chips,
+                e.pct_of_pot,
+                ev0 + ev1,
+                s.storage_bytes()
+            );
+            assert!(e.pct_of_pot < 0.5, "{tag}: exploitability {}% pot did not converge", e.pct_of_pot);
+            assert!((ev0 - ref_ev).abs() < 0.01, "{tag}: EV0 {ev0} drifted from DCFR {ref_ev}");
+            assert!((ev0 + ev1).abs() < 1e-4, "{tag}: zero-sum violated ({})", ev0 + ev1);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pcfr_plus_cfr_plus_and_stochastic_i16_are_thread_count_independent() {
+        let cfg = small_flop_cfg();
+        let iters = 15u64;
+        let cases: [(&str, StorageMode, bool, DcfrParams); 4] = [
+            ("cfr+ f32", StorageMode::F32, false, DcfrParams::cfr_plus()),
+            ("pcfr+ f32", StorageMode::F32, false, DcfrParams::pcfr_plus()),
+            ("dcfr stoch-i16", StorageMode::I16, true, DcfrParams::from_config(&cfg)),
+            ("pcfr+ stoch-i16", StorageMode::I16, true, DcfrParams::pcfr_plus()),
+        ];
+
+        for (tag, mode, stoch, params) in cases {
+            let run = |threads: usize| {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("rayon pool builds");
+                pool.install(|| {
+                    let game = NlheGame::new(&cfg).expect("game builds");
+                    let mut s = Solver::new_with_storage(game, mode);
+                    s.set_stochastic_rounding(stoch);
+                    s.run(iters, &params, 0, |_, _, _| {});
+                    let mut h = 0xcbf2_9ce4_8422_2325u64;
+                    for n in decision_nodes(s.game()) {
+                        for v in s.average_strategy(n) {
+                            h ^= v.to_bits() as u64;
+                            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                        }
+                    }
+                    (s.exploitability().chips.to_bits(), s.expected_value(0).to_bits(), h)
+                })
+            };
+            let t1 = run(1);
+            for threads in [2usize, 4] {
+                let got = run(threads);
+                assert_eq!(got, t1, "{tag}: result differs at {threads} threads vs 1 thread");
+            }
+            println!("{tag}: bit-identical across 1/2/4 threads (fp={:#018x})", t1.2);
+        }
+    }
+
+    #[test]
+    fn stochastic_i16_breaks_deterministic_quantization_floor() {
+        let cfg = SolveConfig::from_toml_str(include_str!("../../benchmarks/spots/river-srp.toml"))
+            .expect("river-srp parses");
+        let params = DcfrParams::from_config(&cfg);
+
+        let mut s_f32 = Solver::new_with_storage(NlheGame::new(&cfg).unwrap(), StorageMode::F32);
+        let mut s_det = Solver::new_with_storage(NlheGame::new(&cfg).unwrap(), StorageMode::I16);
+        let mut s_sto = Solver::new_with_storage(NlheGame::new(&cfg).unwrap(), StorageMode::I16);
+        s_sto.set_stochastic_rounding(true);
+
+        s_f32.run(500, &params, 0, |_, _, _| {});
+        s_det.run(500, &params, 0, |_, _, _| {});
+        s_sto.run(500, &params, 0, |_, _, _| {});
+
+        let ef = s_f32.exploitability();
+        let ed = s_det.exploitability();
+        let es = s_sto.exploitability();
+        println!(
+            "river-srp 500 iters: f32={:.4}% (EV {:.6})  det-i16={:.4}% (EV {:.6})  stoch-i16={:.4}% (EV {:.6})",
+            ef.pct_of_pot,
+            s_f32.expected_value(0),
+            ed.pct_of_pot,
+            s_det.expected_value(0),
+            es.pct_of_pot,
+            s_sto.expected_value(0),
+        );
+        assert!(ef.pct_of_pot < 0.10);
+        assert!(ed.pct_of_pot > 0.30, "expected deterministic i16 to hit quantization floor, got {}%", ed.pct_of_pot);
+        assert!(es.pct_of_pot < 0.12, "stochastic i16 should break floor below 0.12%, got {}%", es.pct_of_pot);
+        assert!((s_sto.expected_value(0) - s_f32.expected_value(0)).abs() < 1e-3, "stochastic i16 EV drifted from f32");
+    }
 }
 
 #[cfg(test)]
@@ -2221,11 +2772,13 @@ mod tests {
     fn checkpoint_and_continue_solve_are_bit_identical_f32_and_i16() {
         let params = DcfrParams::default();
         let never = AtomicBool::new(false);
-        for mode in [StorageMode::F32, StorageMode::I16] {
+        for (mode, stoch) in [(StorageMode::F32, false), (StorageMode::I16, false), (StorageMode::I16, true)] {
             let mut full = Solver::new_with_storage(PublicCard::new(), mode);
+            full.set_stochastic_rounding(stoch);
             full.run(120, &params, 0, |_, _, _| {});
 
             let mut part = Solver::new_with_storage(PublicCard::new(), mode);
+            part.set_stochastic_rounding(stoch);
             let mut reports = Vec::new();
             let first = part.run_with_cancel(50, &params, 25, None, &never, |p| reports.push(p));
             assert_eq!(first.iterations_run, 50);
@@ -2239,6 +2792,7 @@ mod tests {
 
             let ckpt = part.checkpoint();
             let mut resumed = Solver::from_checkpoint(PublicCard::new(), ckpt).expect("checkpoint restores cleanly");
+            resumed.set_stochastic_rounding(stoch);
             let second = resumed.continue_solve(70, &params, 35, None, &never, |_| {});
             assert_eq!(second.iterations_run, 70);
             assert_eq!(second.total_iterations, 120);
@@ -2251,7 +2805,7 @@ mod tests {
                 if matches!(full.game().node(n), NodeInfo::Decision { .. }) {
                     let a: Vec<u32> = resumed.average_strategy(n).into_iter().map(f32::to_bits).collect();
                     let b: Vec<u32> = full.average_strategy(n).into_iter().map(f32::to_bits).collect();
-                    assert_eq!(a, b, "mode {mode:?} node {n} drifted across checkpoint resume");
+                    assert_eq!(a, b, "mode {mode:?} stoch={stoch} node {n} drifted across checkpoint resume");
                 }
             }
         }

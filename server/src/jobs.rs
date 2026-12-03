@@ -894,6 +894,10 @@ fn execute(job: &Job, data_dir: &Path) -> Result<Executed, String> {
             Solver::from_checkpoint(game, ckpt)?
         }
     };
+    // Deterministic reproducible stochastic rounding eliminates the i16 quantization
+    // stall floor on both ChipEV and Tournament ICM spots while remaining bit-identical
+    // across thread counts and checkpoint resumes (P5.4).
+    solver.set_stochastic_rounding(matches!(solver.storage_mode(), StorageMode::I16));
     let params = DcfrParams::from_config(cfg);
     let started = Instant::now();
     let outcome = solver.run_with_cancel(

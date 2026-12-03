@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
-use engine::cfr::{DcfrParams, Solver, StorageMode};
+use engine::cfr::{Algorithm, DcfrParams, Solver, StorageMode};
 use engine::config::SolveConfig;
 use engine::game::Game;
 use engine::nlhe::NlheGame;
@@ -16,6 +16,25 @@ use serde::Serialize;
 pub enum BenchStorage {
     F32,
     I16,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum BenchAlgo {
+    Dcfr,
+    #[value(name = "cfr+")]
+    CfrPlus,
+    #[value(name = "pcfr+")]
+    PcfrPlus,
+}
+
+impl From<BenchAlgo> for Algorithm {
+    fn from(a: BenchAlgo) -> Self {
+        match a {
+            BenchAlgo::Dcfr => Algorithm::Dcfr,
+            BenchAlgo::CfrPlus => Algorithm::CfrPlus,
+            BenchAlgo::PcfrPlus => Algorithm::PcfrPlus,
+        }
+    }
 }
 
 impl From<BenchStorage> for StorageMode {
@@ -68,6 +87,14 @@ pub struct BenchArgs {
     /// Disable suit isomorphism (solve every chance branch unfolded, for benchmarks/tests).
     #[arg(long = "no-iso")]
     no_iso: bool,
+
+    /// CFR algorithm (`dcfr`, `cfr+`, or `pcfr+`).
+    #[arg(long, value_enum, default_value_t = BenchAlgo::Dcfr)]
+    algo: BenchAlgo,
+
+    /// Use deterministic reproducible stochastic rounding when `--storage i16` is active.
+    #[arg(long = "stochastic-i16")]
+    stochastic_i16: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,6 +116,8 @@ struct BenchSummary {
     pot: f64,
     effective_stack: f64,
     storage: String,
+    algorithm: String,
+    stochastic_i16: bool,
     threads: usize,
     tree_build_ms: f64,
     nodes_total: usize,
@@ -170,9 +199,15 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
     let chance_map_bytes = game.chance_map_bytes();
 
     let storage_mode: StorageMode = args.storage.into();
-    let params = DcfrParams::from_config(&cfg);
+    let algo: Algorithm = args.algo.into();
+    let mut params = match algo {
+        Algorithm::Dcfr => DcfrParams::from_config(&cfg),
+        Algorithm::CfrPlus => DcfrParams::cfr_plus(),
+        Algorithm::PcfrPlus => DcfrParams::pcfr_plus(),
+    };
+    params.algorithm = algo;
     let mut solver = Solver::new_with_storage(game, storage_mode);
-    let storage_bytes = solver.storage_bytes();
+    solver.set_stochastic_rounding(args.stochastic_i16);
 
     let mut crossings: Vec<TargetCrossing> = targets
         .iter()
@@ -227,6 +262,7 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
         }
     }
 
+    let storage_bytes = solver.storage_bytes();
     let wall_ms = t_total.elapsed().as_secs_f64() * 1000.0;
     let cfr_ms = cfr_secs * 1000.0;
     let br_ms = br_secs * 1000.0;
@@ -255,6 +291,12 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
             StorageMode::F32 => "f32".to_string(),
             StorageMode::I16 => "i16".to_string(),
         },
+        algorithm: match algo {
+            Algorithm::Dcfr => "dcfr".to_string(),
+            Algorithm::CfrPlus => "cfr+".to_string(),
+            Algorithm::PcfrPlus => "pcfr+".to_string(),
+        },
+        stochastic_i16: args.stochastic_i16,
         threads,
         tree_build_ms,
         nodes_total: counts.total,
@@ -290,7 +332,13 @@ pub fn run(args: BenchArgs) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("=== benchmark: {} ({}) ===", summary.config, summary.storage);
+    println!(
+        "=== benchmark: {} ({}, {}{}) ===",
+        summary.config,
+        summary.storage,
+        summary.algorithm,
+        if summary.stochastic_i16 { ", stochastic" } else { "" }
+    );
     println!(
         "spot: board={}  pot={}  stack={}  threads={}",
         summary.board, summary.pot, summary.effective_stack, summary.threads
