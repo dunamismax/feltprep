@@ -14,6 +14,24 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Phase 4 closed & archived from BUILD.md on 2026-12-02 (`P4.2` + Phase 4 exit criteria)
+
+## Phase 4 · Aggregate flop reports and multi-flop studies
+
+**Goal:** Turn single-board intuition into systematic strategy mastery by solving one setup across canonical weighted flop subsets and analyzing frequencies, EV, equity, and EQR across textures and hand classes.
+
+**Exit criteria**
+- [x] Every step below (`P4.1`–`P4.2`) is ticked. (`P4.1` is complete, live on `https://feltprep.com`, and archived earlier in this file.)
+- [x] A 47-flop aggregate report runs reliably on `feltprep-api`, survives a server restart mid-report without losing completed flops, and compares cleanly against a second report in the UI.
+
+- [x] **P4.2 · Aggregate Flop Reports UI, Texture Grouping, Report Comparison, and Best-Size Sweep** · Depends on: P4.1, P3.3
+  - [x] Build the **Reports** tab: configure a spot + flop subset (25 / 47 / 95 / 184 / 1,755) + exploitability target, monitor live batch progress, and browse saved reports.
+  - [x] Display weighted aggregate strategy bars, EV, equity, and EQR across all flops at any shared line node, with instant grouping & sorting by **Flop** (with 1-click drill-down into the Study Workbench for that flop!), **High Card** (`A-high`–`6-high`), **Texture** (Monotone / Two-Tone / Rainbow; Paired / Unpaired / Trips; Connected / Disconnected), and **Hand Class** (`AA`–`22` averaged across all flops!).
+  - [x] Add **Compare Two Reports** side by side (e.g., 33% c-bet vs 75% c-bet or raked vs rake-free on the same flop subset) and an optional **Best-Size Sweep** mode measuring which single bet size maximizes EV per flop and the aggregate EV cost of simplifying to one sizing.
+  Evidence (2026-12-02, `1510670`): Added full `/api/v1/reports/*` typed HTTP + SSE client (`web/src/lib/solver/{api-types,api}.ts`), pure analytics/comparison/Best-Size Sweep engine (`web/src/lib/solver/reports.ts`, `reports.spec.ts`), CSP-clean SVG components (`ReportStrategyBar`, `ReportHandGrid`, `ReportCompareView`, `BestSizeSweepView`), `/reports` studio route + nav link + Caddy SSE/rate-limit rules (`deploy/feltprep.com.caddy`), and Playwright E2E (`web/e2e/reports.e2e.ts` + `live.live.ts`). Verified `pnpm check` (0 errors), `pnpm lint` (0 errors), 45/45 Vitest, strict CSP static build (zero inline scripts/styles), 45/45 Playwright Chromium desktop+phone E2E tests (zero WCAG 2.2 AA axe violations), and a live 47-flop canonical subset report surviving `SIGTERM` mid-report (`5/47` → restart → `47/47`, `100.0%` coverage).
+  CI: green (`47024700338`, Rust + PostgreSQL 18 + sequential fingerprints + Web + 5-browser Playwright E2E).
+  Deployed: Live at `https://feltprep.com` (`1510670`, `caddy-apply` reloaded, `deploy/smoke.sh` ok, `feltprep-api.service` `8.5M` RSS, `15/15` 5-browser `pnpm e2e:live` green including `/reports` `200` and anon `POST /api/v1/reports` `401`, sibling sites `200`).
+
 ### Handoff rotated from BUILD.md on 2026-12-02 (`P3.5` partial)
 
 **2026-12-02 · Started `P3.5` Practice / Trainer Drill Mode: landed pure-Rust reach-weighted drill sampler & exact EV grader (`engine/src/query.rs`).**
