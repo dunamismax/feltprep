@@ -14,6 +14,16 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Completed Phase 6 step archived from BUILD.md on 2026-12-03 (`P6.3`)
+
+- [x] **P6.3 · Security, accessibility, license audit, and reference cleanup** · Depends on: P3.5, P4.2, P5.4, P6.1 · Uses D-13, D-17
+  - [x] Run `cargo audit`, `pnpm audit`, `systemd-analyze security feltprep-api`, HTTP header / CSP / CORS / rate-limit review, auth & subscription boundary verification (Google OAuth PKCE/state/nonce/JWKS, session cookie flags, super-admin `RequireOwner` boundaries, cross-user isolation, Stripe webhook HMAC & replay checks, confirming zero unauthenticated solves on `hosted` mode), and upload-fuzzing / path-traversal checks on `.json`/`.fpsol` import endpoints. Fix or document every finding in `docs/security-review.md`.
+  - [x] Run a full WCAG 2.2 AA accessibility pass (`@axe-core/playwright` across Workbench, Setup, Range Editor, Node Lock, Compare, Reports, Train, Library, Sign-in/Account, Pricing, and public pages) plus full keyboard-only walkthrough.
+  - [x] Add `pnpm notices` (`web/scripts/third-party.js` writing `licenses/browser-packages.txt`, served at `/third-party-notices.txt`, failing client builds on unlisted packages/versions), audit every Rust crate and upstream MIT/Apache-2.0 notice in `licenses/`, and carry out `Q-5` regarding `reference/postflop-web`/`site`.
+  Evidence (2026-12-03, `7d501c6`): `cargo audit` (0 vulns; updated yanked `pin-project-lite 0.2.17 → 0.2.19`, documented `chrono 0.4.45` `RUSTSEC-2026-0543` via `sqlx`), `pnpm audit` (0 vulns), `systemd-analyze security feltprep-api` (`1.6 OK`), and live header/CSP/rate-limit audit recorded in `docs/security-review.md`. Fixed `.fpsol` spoofed-header pre-allocation (`engine/src/binary.rs`), acquired `preflight_gate()` + `config.validate()` on import (`server/src/routes/solutions.rs`), bounded `raise_cap <= 8` & sizing tables `<= 10` (`server/src/routes/solves.rs`), aligned Caddy `feltprep_compute` rate-limit with `/exploit` & `/lock-fit` (`deploy/feltprep.com.caddy`), and added `import_fuzzing_zip_bomb_path_traversal_and_hosted_boundaries` (`255/255` Rust workspace release tests + `7/7` fingerprints green). Added `pnpm notices` (`web/scripts/third-party.js` enforcing 29 browser packages in `licenses/browser-packages.txt` & `/third-party-notices.txt` on every `pnpm build`), verified all 319 Rust crates permissive (`licenses/rust-crates.md`), carried out `D-17`/`Q-5` (removed `reference/postflop-web/` & `reference/postflop-site/`; kept `reference/gtopen/`, `reference/postflop-docs/`, `wasm/`), and passed `web/e2e/a11y.e2e.ts` (`18/18` WCAG 2.2 AA & keyboard-only walkthrough across desktop + phone; `63/63` full Chromium desktop+phone E2E green).
+  CI: green (`47104371492`).
+  Deployed: Live at `https://feltprep.com` (`7d501c6`, `deploy/smoke.sh` ok, `15/15` 5-browser `pnpm e2e:live` green).
+
 ### Handoff moved from BUILD.md on 2026-12-03
 
 **2026-12-02 · Completed `P5.3` Exact suit isomorphism inside the postflop CFR tree (2.97× faster & 3.46× less storage on monotone flops; beats GTOpen `iso=on` on all flop textures).**
