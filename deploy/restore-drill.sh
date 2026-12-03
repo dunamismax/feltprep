@@ -70,7 +70,7 @@ if [[ -f $API_ENV ]]; then
     OWNER_EMAILS=$(sed -n 's/^FELTPREP_OWNER_EMAILS=//p' "$API_ENV" | head -n 1)
 fi
 
-WORK=$(mktemp -d /tmp/feltprep-restore-drill.XXXXXX)
+WORK=$(mktemp -d /var/cache/feltprep-restore-drill.XXXXXX)
 SCRATCH_ENV=$WORK/candidate.env
 SCRATCH_DATA=$WORK/data
 SCRATCH_SOLUTIONS=$SCRATCH_DATA/solutions
@@ -108,9 +108,9 @@ runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d feltprep_test \
 if [[ $DUMP_PATH == *.sql.gz ]]; then
     gzip -dc "$DUMP_PATH" | runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d feltprep_test >/dev/null
 elif [[ $DUMP_PATH == *.sql ]]; then
-    runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d feltprep_test -f "$DUMP_PATH" >/dev/null
+    runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d feltprep_test < "$DUMP_PATH" >/dev/null
 else
-    runuser -u postgres -- pg_restore --no-owner --no-privileges --exit-on-error -d feltprep_test "$DUMP_PATH"
+    runuser -u postgres -- pg_restore --no-owner --no-privileges --exit-on-error -d feltprep_test < "$DUMP_PATH"
 fi
 
 # Grant feltprep_test full read access to the restored `app` schema.
@@ -211,7 +211,7 @@ echo "candidate /healthz ok on 127.0.0.1:$PORT (candidate=true, schema=ok)"
 # 5. Verify EVERY restored solution loads off disk and passes structure guard + node 0 query.
 SOLUTIONS_LIST=$WORK/solutions.tsv
 runuser -u postgres -- psql -X -At -F $'\t' -d feltprep_test \
-    -c "SELECT id, is_featured, COALESCE(user_id::text, ''), street, board FROM app.solutions ORDER BY is_featured DESC, created_at ASC;" \
+    -c "SELECT id, is_featured, COALESCE(user_id::text, '-'), street, board FROM app.solutions ORDER BY is_featured DESC, created_at ASC;" \
     > "$SOLUTIONS_LIST"
 
 total=0
@@ -220,7 +220,7 @@ while IFS=$'\t' read -r sid is_feat uid street board; do
     [[ -n $sid ]] || continue
     total=$((total + 1))
     cookie_args=()
-    if [[ $is_feat != t && -n $uid ]]; then
+    if [[ $is_feat != t && -n $uid && $uid != - ]]; then
         tok=$(awk -F'\t' -v u="$uid" '$1 == u { print $2; exit }' "$TOKENS_TSV")
         [[ -n $tok ]] || { echo "restore-drill: missing scratch session token for user $uid" >&2; exit 1; }
         cookie_args=(-H "Cookie: fp_session=$tok")
@@ -242,7 +242,8 @@ while IFS=$'\t' read -r sid is_feat uid street board; do
     "$NODE" - "$WORK/node0.json" "$sid" <<'EOF'
 const fs = require('node:fs');
 const body = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-if (!Array.isArray(body.actions) || body.actions.length === 0) {
+const actions = body.node?.actions ?? body.actions;
+if (!Array.isArray(actions) || actions.length === 0) {
     console.error('invalid root node actions for', process.argv[3]);
     process.exit(1);
 }

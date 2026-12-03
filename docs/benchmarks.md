@@ -250,3 +250,32 @@ for mode in "f32" "i16" "i16 --stochastic-i16"; do
     --max-iterations 400 --report-every 25 --targets "0.5,0.3,0.1"
 done
 ```
+
+---
+
+## `P6.2` Staging load, resilience, and backup/restore measurements (`ubuntu-vm`)
+
+Measured on `2026-12-03` directly on `ubuntu-vm` (`8 vCPU`, `15 GiB RAM`, `PostgreSQL 18`) against the installed release binary (`/srv/feltprep.com/current/bin/feltprep-api`, `de7d5b8`) running as an isolated staging systemd unit (`feltprep-load-test.service` on `127.0.0.1:4498`) with the exact production cgroup guardrails (`MemoryHigh=5G`, `MemoryMax=6G`, `Nice=10`, `CPUWeight=50`, `FELTPREP_THREADS=4`, `FELTPREP_MAX_SOLVE_MEM_MB=4096`, `FELTPREP_CACHE_MEM_MB=512`, `TimeoutStopSec=65`).
+
+| Check | Workload | Measured Result | Target / Budget |
+| --- | --- | --- | --- |
+| **Concurrent reads under active solve** (`deploy/load-test.sh`) | 8 concurrent workers × 40 requests (`320` reads across `/solutions/featured`, `/solutions/{id}`, `/nodes/0`, `/nodes/1`, `/resolve?line=check,check`) while 1 turn solve + 2 queued river solves (`queue_depth=3`) ran simultaneously | **`p50 = 6.44 ms`**, **`p95 = 12.46 ms`**, **`p99 = 33.65 ms`**, `max = 42.35 ms`, `0/320` errors; all `3/3` queued solves completed | `p95 < 50 ms`, `0` errors |
+| **Heavy analytics under active solve** | `12` requests across `/nodes/0/analysis`, `/nodes/0/blockers`, `/nodes/2/runouts` | **`p50 = 6.09 ms`**, **`p95 = 13.04 ms`**, `0/12` errors | `0` errors |
+| **`SIGTERM` mid-solve recovery** | `systemctl stop` during active multi-street turn solve (`1200` it) | Stopped cleanly in **`0s`**; reconciled to `cancelled` on restart, `/healthz` ok | Clean stop `< 65s`, zero stuck `running` jobs |
+| **`SIGTERM` mid-aggregate-report recovery** | `systemctl stop` after `>=1/6` flops completed in a 6-flop custom report | Stopped cleanly in **`0s`**; `ReportRunner::reconcile_and_resume()` auto-resumed on boot and completed **`6/6` flops (`0` failed)** | Automatic crash-resume to `6/6` |
+| **Peak staging RSS** | Systemd cgroup `MemoryPeak` across all load & report phases | **`288 MiB`** (live idle `feltprep-api.service`: `8.9 MiB`) | Strictly `< 6,144 MiB` (`MemoryMax=6G`) |
+| **Shared-host citizenship** | Live HTTP probes before, during, and after load against `https://feltprep.com/healthz`, `https://rivermindpoker.com/`, `https://hollerkey.com/`, `https://fieldcadence.app/` | `100%` healthy (`200 OK`) throughout | Zero impact on sibling sites |
+| **Backup/restore drill** (`deploy/restore-drill.sh`) | Restored `/var/backups/feltprep.com/pre-migrate-de7d5b846958...dump` + `/var/lib/private/feltprep/solutions` into isolated scratch schema/dir, booted `FELTPREP_CANDIDATE=1` `hosted`-mode candidate on `127.0.0.1:4499` | **`5/5` solutions** (3 featured + 2 private user solutions via scratch sessions) loaded, passed `Solution::validate_structure()`, and served valid root nodes; scratch state cleaned up | `100%` restored solutions pass structure guard |
+
+### Reproduction commands on `ubuntu-vm`
+
+```sh
+# Read-only backup/restore drill (never touches live `feltprep` DB or /var/lib/feltprep)
+sudo bash /srv/feltprep.com/current/deploy/restore-drill.sh
+
+# Isolated staging load & resilience check (throwaway schema in feltprep_test)
+sudo bash /srv/feltprep.com/current/deploy/load-test.sh
+
+# Privacy-preserving live aggregate counts (zero PII)
+sudo /srv/feltprep.com/current/bin/feltprep-api --counts --socket /run/feltprep-api/admin.sock
+```

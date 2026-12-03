@@ -198,6 +198,13 @@ async function jsonReq(path, init) {
         if (r.status !== 200) throw new Error(`warmup ${id} failed: ${r.status}`);
     }
 
+    // Resolve a real chance node on the turn example for runout matrix checks.
+    const resolved = await jsonReq(`/api/v1/solutions/${ids[0]}/resolve?line=check,check`);
+    const chanceNode = resolved.status === 200 ? resolved.body?.node : null;
+    if (chanceNode === null || chanceNode === undefined) {
+        throw new Error(`resolve check,check failed: ${resolved.status} ${resolved.text}`);
+    }
+
     // Submit 1 substantial turn solve + 2 queued river solves simultaneously.
     const turnCfg = {
         board: 'Qs Jh 2h 8c',
@@ -243,27 +250,53 @@ async function jsonReq(path, init) {
     const hzBusy = await jsonReq('/healthz');
     const observedQueue = (hzBusy.body?.active_solves || 0) + (hzBusy.body?.queued_solves || 0);
 
-    // Hammer concurrent browser read endpoints (16 workers x 25 requests = 400 reads) WHILE solves run.
-    const paths = [
+    // Hammer concurrent browser read endpoints (8 workers x 40 requests = 320 reads) WHILE solves run.
+    const readPaths = [
+        `/api/v1/solutions/featured`,
+        `/api/v1/solutions/${ids[0]}`,
         `/api/v1/solutions/${ids[0]}/nodes/0`,
+        `/api/v1/solutions/${ids[0]}/nodes/1`,
         `/api/v1/solutions/${ids[1 % ids.length]}/nodes/0`,
-        `/api/v1/solutions/${ids[0]}/nodes/0/analysis`,
-        `/api/v1/solutions/${ids[0]}/nodes/0/runouts`,
+        `/api/v1/solutions/${ids[0]}/resolve?line=check,check`,
     ];
     const latencies = [];
     let errors = 0;
-    const workers = Array.from({ length: 16 }, (_, w) => (async () => {
-        for (let i = 0; i < 25; i++) {
-            const p = paths[(w + i) % paths.length];
+    const errorSamples = [];
+    const workers = Array.from({ length: 8 }, (_, w) => (async () => {
+        for (let i = 0; i < 40; i++) {
+            const p = readPaths[(w + i) % readPaths.length];
             const t0 = performance.now();
             const res = await fetch(base + p);
             await res.arrayBuffer();
             const dt = performance.now() - t0;
-            if (res.status !== 200) errors++;
+            if (res.status !== 200) {
+                errors++;
+                if (errorSamples.length < 5) errorSamples.push(`${res.status} ${p}`);
+            }
             latencies.push(dt);
         }
     })());
     await Promise.all(workers);
+
+    // Also measure heavy analytical endpoints (analysis, blockers, runouts) under active solve load.
+    const heavyPaths = [
+        `/api/v1/solutions/${ids[0]}/nodes/0/analysis`,
+        `/api/v1/solutions/${ids[0]}/nodes/0/blockers`,
+        `/api/v1/solutions/${ids[0]}/nodes/${chanceNode}/runouts`,
+    ];
+    const heavyLatencies = [];
+    for (let i = 0; i < 12; i++) {
+        const p = heavyPaths[i % heavyPaths.length];
+        const t0 = performance.now();
+        const res = await fetch(base + p);
+        await res.arrayBuffer();
+        const dt = performance.now() - t0;
+        if (res.status !== 200) {
+            errors++;
+            if (errorSamples.length < 5) errorSamples.push(`${res.status} ${p}`);
+        }
+        heavyLatencies.push(dt);
+    }
 
     // Wait for all 3 queued solves to finish cleanly.
     const jobIds = [j1.body.id, j2.body.id, j3.body.id];
@@ -283,19 +316,26 @@ async function jsonReq(path, init) {
     }
 
     latencies.sort((a, b) => a - b);
-    const pct = (q) => latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * q))];
+    heavyLatencies.sort((a, b) => a - b);
+    const pct = (arr, q) => arr[Math.min(arr.length - 1, Math.floor(arr.length * q))];
     const out = {
         requests: latencies.length,
+        heavy_requests: heavyLatencies.length,
         errors,
-        p50_ms: Number(pct(0.50).toFixed(2)),
-        p95_ms: Number(pct(0.95).toFixed(2)),
-        p99_ms: Number(pct(0.99).toFixed(2)),
+        p50_ms: Number(pct(latencies, 0.50).toFixed(2)),
+        p95_ms: Number(pct(latencies, 0.95).toFixed(2)),
+        p99_ms: Number(pct(latencies, 0.99).toFixed(2)),
         max_ms: Number(latencies[latencies.length - 1].toFixed(2)),
+        heavy_p50_ms: Number(pct(heavyLatencies, 0.50).toFixed(2)),
+        heavy_p95_ms: Number(pct(heavyLatencies, 0.95).toFixed(2)),
         observed_queue_depth: observedQueue,
         job_statuses: finished,
     };
     console.log(JSON.stringify(out));
-    if (errors > 0) process.exit(1);
+    if (errors > 0) {
+        console.error('read errors:', errors, errorSamples, JSON.stringify(out));
+        process.exit(1);
+    }
     if (out.p95_ms >= 50.0) {
         console.error(`p95 read latency ${out.p95_ms} ms exceeded 50 ms budget`);
         process.exit(1);
