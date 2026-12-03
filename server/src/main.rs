@@ -3,6 +3,7 @@
 //! ```text
 //! feltprep-api [serve] [--bind ADDR] [--static-dir DIR]   # default: serve
 //! feltprep-api migrate                                    # apply migrations and exit
+//! feltprep-api --counts [--json] [--socket PATH]          # privacy-safe aggregate counts
 //! ```
 //!
 //! Configuration comes from `FELTPREP_*` environment variables (see `config.rs` and
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use feltprep_server::config::Config;
+use feltprep_server::counts;
 use feltprep_server::jobs::{JobManager, Limits};
 use feltprep_server::state::AppState;
 use feltprep_server::{db, router};
@@ -31,6 +33,15 @@ struct Cli {
     /// Serve a static web bundle at `/` (overrides FELTPREP_STATIC_DIR).
     #[arg(long, global = true)]
     static_dir: Option<PathBuf>,
+    /// Print privacy-preserving aggregate operational counts and exit.
+    #[arg(long)]
+    counts: bool,
+    /// Emit JSON output for `--counts` / `counts`.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Path to the read-only admin Unix socket (defaults to FELTPREP_ADMIN_SOCKET or /run/feltprep-api/admin.sock).
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -39,6 +50,8 @@ enum Command {
     Serve,
     /// Apply pending database migrations and exit.
     Migrate,
+    /// Print privacy-preserving aggregate operational counts and exit.
+    Counts,
 }
 
 /// How long shutdown waits for running solves to write their snapshots.
@@ -55,6 +68,25 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("feltprep-api: cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if cli.counts || matches!(cli.command, Some(Command::Counts)) {
+        let result = runtime.block_on(print_counts(cli.socket, cli.json));
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("feltprep-api: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let mut config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -69,17 +101,11 @@ fn main() -> ExitCode {
         config.static_dir = Some(d);
     }
 
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("feltprep-api: cannot start runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
     let result = runtime.block_on(async move {
         match cli.command {
             Some(Command::Migrate) => migrate(&config).await,
             Some(Command::Serve) | None => serve(config).await,
+            Some(Command::Counts) => unreachable!(),
         }
     });
     match result {
@@ -89,6 +115,42 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn print_counts(socket_arg: Option<PathBuf>, as_json: bool) -> Result<(), String> {
+    let explicit_socket = socket_arg.or_else(|| {
+        std::env::var("FELTPREP_ADMIN_SOCKET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    let default_socket = PathBuf::from(counts::DEFAULT_ADMIN_SOCKET);
+    let snapshot = if let Some(sock) = explicit_socket {
+        counts::read_admin_socket(&sock).await?
+    } else if default_socket.exists() {
+        counts::read_admin_socket(&default_socket).await?
+    } else {
+        let database_url =
+            std::env::var("DATABASE_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(
+                || format!("neither admin socket ({}) nor DATABASE_URL is available", counts::DEFAULT_ADMIN_SOCKET),
+            )?;
+        let pool = db::connect(&database_url, None)
+            .await
+            .map_err(|e| format!("cannot connect to database ({})", feltprep_server::error::db_error_kind(&e)))?;
+        let c = counts::collect(&pool, None, None)
+            .await
+            .map_err(|e| format!("cannot query aggregate counts ({})", feltprep_server::error::db_error_kind(&e)))?;
+        pool.close().await;
+        c
+    };
+    if as_json {
+        let out = serde_json::to_string_pretty(&snapshot).map_err(|e| format!("serialize counts: {e}"))?;
+        println!("{out}");
+    } else {
+        println!("{}", counts::format_summary(&snapshot));
+    }
+    Ok(())
 }
 
 async fn migrate(config: &Config) -> Result<(), String> {
@@ -181,6 +243,7 @@ async fn serve(config: Config) -> Result<(), String> {
         "feltprep-api starting"
     );
     let is_candidate = config.candidate;
+    let admin_socket = config.admin_socket.clone();
     let state = AppState::new(config, pool.clone(), jobs.clone(), shutdown_rx);
     if !is_candidate {
         let (reset_flops, resumed_reports) = state.reports().reconcile_and_resume().await.map_err(|e| {
@@ -194,6 +257,16 @@ async fn serve(config: Config) -> Result<(), String> {
             );
         }
     }
+    #[cfg(unix)]
+    let admin_socket_task = if !is_candidate {
+        if let Some(sock_path) = admin_socket {
+            Some(counts::spawn_admin_socket(sock_path, state.clone())?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let drain_reports = state.reports().clone();
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("cannot bind {bind}: {e}"))?;
@@ -209,6 +282,10 @@ async fn serve(config: Config) -> Result<(), String> {
         })
         .await
         .map_err(|e| format!("server error: {e}"))?;
+    #[cfg(unix)]
+    if let Some(task) = admin_socket_task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    }
     pool.close().await;
     tracing::info!("feltprep-api stopped");
     Ok(())

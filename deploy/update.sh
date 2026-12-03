@@ -192,9 +192,13 @@ activate)
     done
     [[ -n $candidate_port ]] || die "no free candidate port in 4400-4499"
 
-    # Candidate runs strictly read-only (FELTPREP_CANDIDATE=1) on an ephemeral loopback port.
+    # Candidate runs strictly read-only (FELTPREP_CANDIDATE=1) on an ephemeral loopback port
+    # and never claims the live daemon's RuntimeDirectory or admin socket.
     sed -e "s|/srv/$SITE/current|$release|g" \
         -e "s|^Environment=FELTPREP_BIND=127.0.0.1:$PORT$|Environment=FELTPREP_BIND=127.0.0.1:$candidate_port\nEnvironment=FELTPREP_CANDIDATE=1|" \
+        -e "/^RuntimeDirectory=/d" \
+        -e "/^RuntimeDirectoryMode=/d" \
+        -e "/^Environment=FELTPREP_ADMIN_SOCKET=/d" \
         -e "s|^SyslogIdentifier=.*|SyslogIdentifier=$candidate_unit|" \
         -e "s|^Restart=.*|Restart=no|" \
         "$release/deploy/$UNIT.service" > "$candidate_file"
@@ -320,6 +324,10 @@ activate)
             [[ $RELEASES/$old == "$release" || $RELEASES/$old == "$api_from" ]] || rm -rf "${RELEASES:?}/$old"
         done
     systemctl --no-pager --lines=5 status "$UNIT.service" || true
+    if [[ -S /run/feltprep-api/admin.sock ]]; then
+        echo "== $SITE: aggregate counts"
+        "$release/bin/feltprep-api" --counts --socket /run/feltprep-api/admin.sock || true
+    fi
     ;;
 
 *)

@@ -142,6 +142,8 @@ pub struct Config {
     pub job_retention_secs: u64,
     /// Seconds between SSE keepalive comments.
     pub sse_keepalive_secs: u64,
+    /// Optional read-only Unix domain socket path for privacy-preserving aggregate counts (`P6.2`).
+    pub admin_socket: Option<PathBuf>,
 }
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:4326";
@@ -282,6 +284,7 @@ impl Config {
             stripe,
             job_retention_secs: parse_num(&var, "FELTPREP_JOB_RETENTION_SECS", 3600)?,
             sse_keepalive_secs: parse_num(&var, "FELTPREP_SSE_KEEPALIVE_SECS", 15)?,
+            admin_socket: var("FELTPREP_ADMIN_SOCKET").map(PathBuf::from),
         };
         cfg.check()?;
         Ok(cfg)

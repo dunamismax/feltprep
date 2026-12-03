@@ -2652,3 +2652,48 @@ async fn aggregate_reports_hosted_auth_entitlement_and_user_isolation() {
     mock.task.abort();
     hosted.cleanup().await;
 }
+
+#[tokio::test]
+async fn aggregate_counts_and_admin_socket_report_live_totals_without_pii() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+    let featured = app.seed_featured().await;
+    assert!(featured >= 1);
+
+    let sol_id = app.solve_and_wait(river_cfg(40), 20).await;
+    // Two node reads: one cold miss (or cache hit from save) + one warm cache hit.
+    assert_eq!(app.get(&format!("/api/v1/solutions/{sol_id}/nodes/0")).await.status, StatusCode::OK);
+    assert_eq!(app.get(&format!("/api/v1/solutions/{sol_id}/nodes/0")).await.status, StatusCode::OK);
+
+    // /healthz exposes live cache hit/miss counters and hit rate.
+    let hz = app.get("/healthz").await;
+    assert_eq!(hz.status, StatusCode::OK);
+    assert!(hz.body["cache_hits"].as_u64().unwrap_or(0) >= 1, "{}", hz.body);
+    assert!(hz.body["cache_hit_rate"].as_f64().is_some(), "{}", hz.body);
+
+    #[cfg(unix)]
+    {
+        let sock_path = app.data.path().join("admin.sock");
+        let task = feltprep_server::counts::spawn_admin_socket(sock_path.clone(), app.state.clone()).unwrap();
+        let snap = feltprep_server::counts::read_admin_socket(&sock_path).await.unwrap();
+        assert_eq!(snap.solutions_featured as usize, featured);
+        assert_eq!(snap.solutions_private, 1);
+        assert_eq!(snap.solutions_total as usize, featured + 1);
+        assert!(snap.solution_disk_bytes > 0);
+        assert_eq!(snap.solves_completed, 1);
+        assert_eq!(snap.solves_cancelled, 0);
+        assert_eq!(snap.solves_failed, 0);
+        assert!(snap.avg_solve_ms.is_some());
+        assert!(snap.cache_hits.unwrap_or(0) >= 1);
+        assert!(snap.cache_hit_rate.is_some());
+
+        let summary = feltprep_server::counts::format_summary(&snap);
+        assert!(summary.contains("solutions: total="), "{summary}");
+        assert!(summary.contains("hit_rate="), "{summary}");
+
+        let _ = app._shutdown.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        assert!(!sock_path.exists(), "admin socket must be removed on shutdown");
+    }
+
+    app.cleanup().await;
+}

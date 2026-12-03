@@ -29,8 +29,11 @@ WorkingDirectory=/srv/feltprep.com/current
 ExecStart=/srv/feltprep.com/current/bin/feltprep-api serve
 StateDirectory=feltprep
 StateDirectoryMode=0700
+RuntimeDirectory=feltprep-api
+RuntimeDirectoryMode=0750
 Environment=FELTPREP_BIND=127.0.0.1:4326
 Environment=FELTPREP_DATA_DIR=/var/lib/feltprep
+Environment=FELTPREP_ADMIN_SOCKET=/run/feltprep-api/admin.sock
 Environment=FELTPREP_EXAMPLES_DIR=/srv/feltprep.com/current/solutions/examples
 Environment=FELTPREP_PUBLIC_URL=https://feltprep.com
 Environment=FELTPREP_ALLOWED_ORIGINS=https://feltprep.com

@@ -36,6 +36,10 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
         "cache_entries": c.entries,
         "cache_used_mb": c.used_bytes.div_ceil(1 << 20),
         "cache_budget_mb": c.budget_bytes >> 20,
+        "cache_hits": c.hits,
+        "cache_misses": c.misses,
+        "cache_evictions": c.evictions,
+        "cache_hit_rate": crate::counts::cache_hit_rate(c.hits, c.misses),
         "threads": cfg.threads,
         "uptime_seconds": state.uptime_secs(),
     });
