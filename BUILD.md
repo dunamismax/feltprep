@@ -11,7 +11,7 @@ What is left to do for FeltPrep 1.0 and beyond, and where it stands. Start with 
 | | |
 | --- | --- |
 | **Current phase** | [Phase 6 · Operations hardening, self-hosting kit, and 1.0 release](#phase-6--operations-hardening-self-hosting-kit-and-10-release) (Phases 0, 1, 3, 4, and 5 complete, live, and archived; `P2.5` & `P2.6` live on `https://feltprep.com` awaiting optional owner live-solve/live-card checks). |
-| **Next step** | **`P6.1` · Turnkey self-hosting kit (`deploy/docker/` and `docs/self-hosting.md`)** — build the multi-stage `Dockerfile`, `compose.yaml` (`FELTPREP_MODE=selfhost` + PG 18 + Caddy), `.env.example`, `Caddyfile.example`, write `docs/self-hosting.md`, and verify a clean end-to-end Docker bring-up + backup/restore from scratch. |
+| **Next step** | **`P6.2` · Observability, backup/restore drill, and shared-host load check** — add privacy-preserving aggregate counts (`feltprep-api counts` / admin socket) printed by `deploy/update.sh`, execute `deploy/restore-drill.sh` from a real backup onto a scratch DB + candidate on `4499`, and run `deploy/load-test.sh` on `ubuntu-vm` recording measurements in `docs/benchmarks.md`. |
 | **In progress** | None. |
 | **Background run** | None. |
 | **Blockers** | None (Google OAuth and Stripe Live Mode are live on `https://feltprep.com`). |
@@ -136,10 +136,11 @@ Use each default until the owner decides otherwise. `Q-1`, `Q-2`, `Q-7`, and `Q-
 **Exit criteria**
 - [ ] Every item in the [1.0 release checklist](#10-release-checklist) is ticked.
 
-- [ ] **P6.1 · Turnkey self-hosting kit (`deploy/docker/` and `docs/self-hosting.md`)** · Depends on: P2.5
-  - [ ] Build a clean multi-stage `deploy/docker/Dockerfile` (compiling Rust `feltprep-api` release binary + static Svelte `web/` bundle into a slim unprivileged runtime image), `deploy/docker/compose.yaml` (`feltprep` defaulting to `FELTPREP_MODE=selfhost` with zero subscription wall, PostgreSQL 18, Caddy automatic TLS), `.env.example`, and `deploy/docker/Caddyfile.example`.
-  - [ ] Write `docs/self-hosting.md` covering both 5-minute Docker Compose setup and bare-metal Linux systemd + Caddy + PostgreSQL 18 setup, `FELTPREP_MODE=selfhost` vs `hosted`, memory sizing (`FELTPREP_MAX_SOLVE_MEM_MB`, `FELTPREP_THREADS`), and backup/restore.
-  - [ ] Verify a clean end-to-end bring-up from scratch in Docker (`FELTPREP_MODE=selfhost`): solve a custom spot with zero login/paywall, save it, restart containers, reopen the saved spot, and verify backup/restore onto fresh volumes.
+- [x] **P6.1 · Turnkey self-hosting kit (`deploy/docker/` and `docs/self-hosting.md`)** · Depends on: P2.5
+  - [x] Build a clean multi-stage `deploy/docker/Dockerfile` (compiling Rust `feltprep-api` release binary + static Svelte `web/` bundle into a slim unprivileged runtime image), `deploy/docker/compose.yaml` (`feltprep` defaulting to `FELTPREP_MODE=selfhost` with zero subscription wall, PostgreSQL 18, Caddy automatic TLS), `.env.example`, and `deploy/docker/Caddyfile.example`.
+  - [x] Write `docs/self-hosting.md` covering both 5-minute Docker Compose setup and bare-metal Linux systemd + Caddy + PostgreSQL 18 setup, `FELTPREP_MODE=selfhost` vs `hosted`, memory sizing (`FELTPREP_MAX_SOLVE_MEM_MB`, `FELTPREP_THREADS`), and backup/restore.
+  - [x] Verify a clean end-to-end bring-up from scratch in Docker (`FELTPREP_MODE=selfhost`): solve a custom spot with zero login/paywall, save it, restart containers, reopen the saved spot, and verify backup/restore onto fresh volumes.
+  Evidence (2026-12-03): Added `.dockerignore`, multi-stage `deploy/docker/Dockerfile` (`rust:1.99.1-slim-trixie` + `node:26.13.1-slim` → `240 MB` unprivileged `uid=10001` `debian:trixie-slim` runtime), `deploy/docker/compose.yaml` (`FELTPREP_MODE=selfhost`, `postgres:18` at `/var/lib/postgresql`, `caddy:2-alpine`), `deploy/docker/.env.example`, `deploy/docker/Caddyfile.example` (`caddy validate` ok), and `docs/self-hosting.md`. Verified clean scratch bring-up: `/healthz` ok, strict CSP through Caddy, 3 featured examples seeded, custom river solve (`3c597939`) completed & saved with zero login/paywall, persisted across full container restart, backed up (`pg_dump -Fc` + `tar`), destroyed with `down -v`, restored onto fresh volumes, and reopened through `Solution::validate_structure()`.
 
 - [ ] **P6.2 · Observability, backup/restore drill, and shared-host load check** · Depends on: P2.5, P4.1
   - [ ] Add privacy-preserving aggregate counts (`feltprep-api --counts` or Unix admin socket in `RuntimeDirectory`: solutions count, disk bytes, solves completed/cancelled/failed, average solve time, cache hit rate — never IPs or personal data), printed by `deploy/update.sh`, and confirm `status.dunamismax.com` monitors `https://feltprep.com` and `/healthz`.

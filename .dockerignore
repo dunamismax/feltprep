@@ -1,0 +1,18 @@
+# Keep the Docker build context small and free of local secrets or artifacts.
+.git
+.github
+target
+artifacts
+reference
+tools
+docs
+web/node_modules
+web/build
+web/.svelte-kit
+web/test-results*
+web/playwright-report*
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store

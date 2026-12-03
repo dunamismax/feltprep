@@ -1,0 +1,99 @@
+# Turnkey FeltPrep self-hosting stack (MIT, FELTPREP_MODE=selfhost by default).
+#
+# Quick start:
+#   cd deploy/docker
+#   cp .env.example .env
+#   # Set a strong POSTGRES_PASSWORD in .env
+#   docker compose up -d --build
+#   # Open http://localhost:8080 (or your configured HTTPS domain)
+#
+# See docs/self-hosting.md for TLS domain setup, memory sizing, and backup/restore.
+
+name: feltprep
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-feltprep}
+      POSTGRES_USER: ${POSTGRES_USER:-feltprep}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/docker/.env}
+    volumes:
+      # PostgreSQL 18 stores PGDATA under /var/lib/postgresql/18/docker.
+      - feltprep_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-feltprep} -d $${POSTGRES_DB:-feltprep}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  feltprep:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        FELTPREP_REVISION: ${FELTPREP_REVISION:-selfhost}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-feltprep}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/docker/.env}@postgres:5432/${POSTGRES_DB:-feltprep}
+      FELTPREP_MODE: ${FELTPREP_MODE:-selfhost}
+      FELTPREP_BIND: 0.0.0.0:4326
+      FELTPREP_DATA_DIR: /var/lib/feltprep
+      FELTPREP_STATIC_DIR: /app/web
+      FELTPREP_EXAMPLES_DIR: /app/solutions/examples
+      FELTPREP_PUBLIC_URL: ${FELTPREP_PUBLIC_URL:-http://localhost:8080}
+      FELTPREP_ALLOWED_ORIGINS: ${FELTPREP_ALLOWED_ORIGINS:-}
+      FELTPREP_TRUST_PROXY: ${FELTPREP_TRUST_PROXY:-1}
+      FELTPREP_THREADS: ${FELTPREP_THREADS:-4}
+      FELTPREP_MAX_SOLVE_MEM_MB: ${FELTPREP_MAX_SOLVE_MEM_MB:-4096}
+      FELTPREP_MAX_CONCURRENT_SOLVES: ${FELTPREP_MAX_CONCURRENT_SOLVES:-1}
+      FELTPREP_MAX_QUEUE_LEN: ${FELTPREP_MAX_QUEUE_LEN:-4}
+      FELTPREP_CACHE_MEM_MB: ${FELTPREP_CACHE_MEM_MB:-512}
+      FELTPREP_USER_STORAGE_MB: ${FELTPREP_USER_STORAGE_MB:-4096}
+      FELTPREP_CHECKPOINT_TTL_SECS: ${FELTPREP_CHECKPOINT_TTL_SECS:-86400}
+      FELTPREP_MAX_CHECKPOINT_DISK_MB: ${FELTPREP_MAX_CHECKPOINT_DISK_MB:-2048}
+      FELTPREP_MAX_ITERATIONS: ${FELTPREP_MAX_ITERATIONS:-5000}
+      # Optional hosted-mode settings (ignored when FELTPREP_MODE=selfhost):
+      FELTPREP_SESSION_SECRET: ${FELTPREP_SESSION_SECRET:-}
+      FELTPREP_OWNER_EMAILS: ${FELTPREP_OWNER_EMAILS:-}
+      FELTPREP_GOOGLE_CLIENT_ID: ${FELTPREP_GOOGLE_CLIENT_ID:-}
+      FELTPREP_GOOGLE_CLIENT_SECRET: ${FELTPREP_GOOGLE_CLIENT_SECRET:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID_MONTHLY: ${STRIPE_PRICE_ID_MONTHLY:-}
+      STRIPE_PRICE_ID_ANNUAL: ${STRIPE_PRICE_ID_ANNUAL:-}
+    volumes:
+      - feltprep_data:/var/lib/feltprep
+    # Match feltprep-api SHUTDOWN_GRACE (60s) so active solves flush checkpoints cleanly.
+    stop_grace_period: 65s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      feltprep:
+        condition: service_healthy
+    ports:
+      - "${FELTPREP_HTTP_PORT:-8080}:80"
+      - "${FELTPREP_HTTPS_PORT:-8443}:443"
+    environment:
+      FELTPREP_SITE_ADDRESS: ${FELTPREP_SITE_ADDRESS:-:80}
+    volumes:
+      - ${FELTPREP_CADDYFILE:-./Caddyfile.example}:/etc/caddy/Caddyfile:ro
+      - feltprep_caddy_data:/data
+      - feltprep_caddy_config:/config
+
+volumes:
+  feltprep_pgdata:
+  feltprep_data:
+  feltprep_caddy_data:
+  feltprep_caddy_config:

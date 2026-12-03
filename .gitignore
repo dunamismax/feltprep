@@ -8,6 +8,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+deploy/docker/Caddyfile
 
 # Rust build artifacts (root workspace and independent reference builds)
 /target/

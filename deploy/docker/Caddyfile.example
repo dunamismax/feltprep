@@ -1,0 +1,67 @@
+# FeltPrep Docker Compose reverse proxy (Caddy 2).
+#
+# Used directly by compose.yaml by default. To customize, copy to
+# `deploy/docker/Caddyfile` and set `FELTPREP_CADDYFILE=./Caddyfile` in `.env`.
+#
+# Local HTTP (default):
+#   FELTPREP_SITE_ADDRESS=:80
+#   FELTPREP_HTTP_PORT=8080
+#
+# Public domain with automatic Let's Encrypt HTTPS:
+#   FELTPREP_SITE_ADDRESS=solver.example.com
+#   FELTPREP_HTTP_PORT=80
+#   FELTPREP_HTTPS_PORT=443
+#   FELTPREP_PUBLIC_URL=https://solver.example.com
+
+{$FELTPREP_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	# feltprep-api already emits strict CSP, X-Frame-Options, X-Content-Type-Options,
+	# Referrer-Policy, and Permissions-Policy on every response (including static files).
+	# Add HSTS automatically whenever serving over HTTPS and hide the Server header.
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000"
+	header -Server
+
+	# Solution archive/JSON imports allow up to 64 MiB (validated & cap-checked in Rust).
+	handle /api/v1/solutions/import {
+		request_body {
+			max_size 64MB
+		}
+		reverse_proxy feltprep:4326
+	}
+
+	# SSE progress streams flush immediately and survive Caddy config reloads.
+	handle /api/v1/solves/*/events {
+		reverse_proxy feltprep:4326 {
+			flush_interval -1
+			stream_close_delay 5m
+		}
+	}
+
+	handle /api/v1/reports/*/events {
+		reverse_proxy feltprep:4326 {
+			flush_interval -1
+			stream_close_delay 5m
+		}
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy feltprep:4326
+	}
+
+	# Static SvelteKit studio and /healthz served from the feltprep container so UI and
+	# API always stay in lockstep across image rebuilds.
+	handle {
+		reverse_proxy feltprep:4326
+	}
+
+	handle_errors 502 503 504 {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "no-store"
+		respond "FeltPrep API is starting or restarting. Try again in a moment." 503
+	}
+}
