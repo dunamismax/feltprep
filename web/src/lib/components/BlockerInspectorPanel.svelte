@@ -324,6 +324,7 @@
 							</div>
 						</div>
 
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 						<div
 							class="fp-table-wrap mb-4"
 							role="region"

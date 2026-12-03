@@ -9,7 +9,7 @@ Third-party Rust crates added on top of the upstream `ucsandman/postflop` baseli
 
 ## `feltprep-server` (`feltprep-api`, P1.1–P1.2)
 
-Direct dependencies of the API server crate. Their transitive dependencies are pinned in `Cargo.lock`; every one is under a permissive license (MIT, Apache-2.0, BSD-2/3-Clause, Zlib, Unicode-3.0, Unlicense, or BSL-1.0 alternatives), verified with `cargo metadata` on 2026-12-01.
+Direct dependencies of the API server crate. Their transitive dependencies are pinned in `Cargo.lock`; all **319** external crates across the Rust workspace were re-audited via `cargo metadata --locked` and `cargo audit` on **2026-12-03** (`0` vulnerabilities; `pin-project-lite` updated from yanked `0.2.17` to `0.2.19`; `chrono 0.4.45` carries only unmaintained notice `RUSTSEC-2026-0543` via `sqlx 0.9.1`). Every crate uses an approved permissive license (`MIT`, `Apache-2.0`, `BSD-2/3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `Unlicense`, `BSL-1.0`, `CC0-1.0`, `CDLA-Permissive-2.0`).
 
 | Crate | Pinned version | License | Kind | Purpose |
 | --- | --- | --- | --- | --- |

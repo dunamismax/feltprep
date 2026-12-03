@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff moved from BUILD.md on 2026-12-03
+
+**2026-12-02 · Completed `P5.3` Exact suit isomorphism inside the postflop CFR tree (2.97× faster & 3.46× less storage on monotone flops; beats GTOpen `iso=on` on all flop textures).**
+- **Suit-symmetry folding & zero-storage mirroring (`engine/src/{iso,game,nlhe,cfr,br,query}.rs`, `cli/src/bench.rs`):** Added `S_4` suit-permutation group helpers (`ALL_SUIT_PERMS`, inverse, composition), root stabilizer detection fixing the board set and both players' exact combo weights (cleanly disabling on asymmetric suit-specific ranges or node locks), multi-level chance-orbit folding (`Stab(B)`), zero `regrets`/`strat_sum` allocation for non-canonical mirror nodes (also reflected in `tree_stats` preflight), and O(1) `canonical_mirror` strategy synthesis for `.fpsol`/JSON/UI queries.
+- **Equivalence, fingerprints & benchmarks (`engine/tests/fingerprint.rs`, `benchmarks/crosscheck/{flop-monotone,flop-rainbow}.toml`, `docs/benchmarks.md`):** Verified 4-board equivalence (`two-tone`, `monotone`, `paired rainbow`, `rainbow` — folded vs unfolded BR matching to `< 1e-5`), preserved all 5 existing non-iso fingerprint pins and added 2 iso pins (`7/7` green parallel & sequential), and passed `247/247` workspace release tests (PG 18).
+- **Measured speedups & GTOpen head-to-head:** Two-tone `flop-small` `1.63×` faster wall / `1.64×` smaller storage; monotone `flop-monotone` `2.97×` faster wall / `3.46×` smaller storage; 830k-node `flop-srp` `2.65×` cumulative wall speedup (`76.5 → 28.8 s`) and `-505 MiB` peak RSS (`1,505 → 999 MiB`); beat GTOpen `iso=on` in both wall time and peak RSS on `flop-small` (`2,218 vs 2,453 ms`), `flop-monotone` (`968 vs 1,138 ms`, `dEV 0.0000`), and `flop-rainbow` (`3,805 vs 4,647 ms`, `r = 1.00000`). Next: verify CI, deploy updated `feltprep-api` to `https://feltprep.com`, and tackle **`P5.4` · PCFR+/CFR+ and stochastic/ICM `i16` benchmarks**.
+
 ### Completed Phase 6 steps archived from BUILD.md on 2026-12-03 (`P6.1`, `P6.2`)
 
 - [x] **P6.1 · Turnkey self-hosting kit (`deploy/docker/` and `docs/self-hosting.md`)** · Depends on: P2.5

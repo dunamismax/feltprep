@@ -194,10 +194,14 @@ pub fn decode_fpsol_with_limit(bytes: &[u8], max_uncompressed_bytes: usize) -> R
     }
 
     // Stream-decompress with a strict cap so a crafted stream cannot exceed the limit.
+    // Cap the initial Vec allocation against the compressed input size so a tiny upload
+    // with a spoofed `uncompressed_len` header cannot pre-allocate hundreds of megabytes.
     let decoder = zstd::stream::read::Decoder::new(payload_compressed)
         .map_err(|e| format!("fpsol zstd decoder init failed: {e}"))?;
     let mut limited = decoder.take(max_uncompressed_bytes as u64 + 1);
-    let mut payload = Vec::with_capacity(uncompressed_len as usize);
+    let init_cap =
+        (uncompressed_len as usize).min(payload_compressed.len().saturating_mul(16).max(4096)).min(16 * 1024 * 1024);
+    let mut payload = Vec::with_capacity(init_cap);
     limited.read_to_end(&mut payload).map_err(|e| format!("fpsol zstd decompression failed: {e}"))?;
     if payload.len() > max_uncompressed_bytes {
         return Err(format!("fpsol decompressed stream exceeded cap of {max_uncompressed_bytes} B"));
@@ -468,6 +472,39 @@ mod tests {
         bytes[last] ^= 0x01;
         let cap_err = Solution::from_fpsol_bytes_with_limit(&bytes, 16).unwrap_err();
         assert!(cap_err.contains("exceeds limit"), "expected cap error, got: {cap_err}");
+
+        // Spoofed header claiming 512 MiB uncompressed length for a tiny payload must
+        // fail cleanly with a length mismatch without pre-allocating 512 MiB.
+        let tiny_compressed = zstd::bulk::compress(b"tiny", 3).unwrap();
+        let tiny_sha: [u8; 32] = Sha256::digest(&tiny_compressed).into();
+        let mut spoofed = Vec::with_capacity(FPSOL_HEADER_LEN + tiny_compressed.len());
+        spoofed.extend_from_slice(&FPSOL_MAGIC);
+        spoofed.extend_from_slice(&FPSOL_ARCHIVE_VERSION.to_le_bytes());
+        spoofed.extend_from_slice(&DEFAULT_FLAGS.to_le_bytes());
+        spoofed.extend_from_slice(&(FPSOL_HEADER_LEN as u32).to_le_bytes());
+        spoofed.extend_from_slice(&(DEFAULT_MAX_UNCOMPRESSED_BYTES as u64).to_le_bytes());
+        spoofed.extend_from_slice(&(tiny_compressed.len() as u64).to_le_bytes());
+        spoofed.extend_from_slice(&tiny_sha);
+        spoofed.extend_from_slice(&tiny_compressed);
+        let spoof_err = Solution::from_fpsol_bytes(&spoofed).unwrap_err();
+        assert!(spoof_err.contains("length mismatch"), "expected mismatch, got: {spoof_err}");
+
+        // Stream bomb: header lies and claims small uncompressed_len, actual zstd stream
+        // expands beyond max_uncompressed_bytes -> caught by Take cap.
+        let zeros = vec![0u8; 64 * 1024];
+        let bomb_compressed = zstd::bulk::compress(&zeros, 3).unwrap();
+        let bomb_sha: [u8; 32] = Sha256::digest(&bomb_compressed).into();
+        let mut bomb = Vec::with_capacity(FPSOL_HEADER_LEN + bomb_compressed.len());
+        bomb.extend_from_slice(&FPSOL_MAGIC);
+        bomb.extend_from_slice(&FPSOL_ARCHIVE_VERSION.to_le_bytes());
+        bomb.extend_from_slice(&DEFAULT_FLAGS.to_le_bytes());
+        bomb.extend_from_slice(&(FPSOL_HEADER_LEN as u32).to_le_bytes());
+        bomb.extend_from_slice(&128u64.to_le_bytes());
+        bomb.extend_from_slice(&(bomb_compressed.len() as u64).to_le_bytes());
+        bomb.extend_from_slice(&bomb_sha);
+        bomb.extend_from_slice(&bomb_compressed);
+        let bomb_err = Solution::from_fpsol_bytes_with_limit(&bomb, 1024).unwrap_err();
+        assert!(bomb_err.contains("exceeded cap"), "expected cap error, got: {bomb_err}");
     }
 
     #[test]

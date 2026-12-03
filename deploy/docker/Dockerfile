@@ -38,8 +38,10 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.node-versi
 RUN pnpm install --frozen-lockfile
 
 COPY web ./
+COPY LICENSE /LICENSE
+COPY licenses /licenses
 # `pnpm build` builds the static bundle, externalizes the SvelteKit boot script,
-# and verifies zero inline scripts/styles (strict CSP).
+# verifies zero inline scripts/styles (strict CSP), and checks third-party notices.
 RUN pnpm build
 
 

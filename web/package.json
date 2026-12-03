@@ -13,7 +13,7 @@
 	},
 	"scripts": {
 		"dev": "vite dev",
-		"build": "vite build && node scripts/externalize-boot.js && node scripts/check-inline-code.js",
+		"build": "vite build && node scripts/externalize-boot.js && node scripts/check-inline-code.js && node scripts/third-party.js --check",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -21,6 +21,7 @@
 		"format": "prettier --write .",
 		"test": "vitest run",
 		"art": "node scripts/art/generate.mjs",
+		"notices": "node scripts/third-party.js --write",
 		"e2e": "playwright test",
 		"e2e:live": "LIVE_URL=${LIVE_URL:-https://feltprep.com} playwright test"
 	},

@@ -3659,3 +3659,124 @@ a:hover {
 		position: static;
 	}
 }
+
+/* Skip link & quiet site footer (WCAG 2.2 AA keyboard navigation & public docs) */
+.fp-skip-link {
+	position: absolute;
+	left: 0.75rem;
+	top: -4rem;
+	z-index: 60;
+	padding: 0.5rem 0.875rem;
+	border-radius: 0.5rem;
+	background-color: var(--color-accent);
+	color: var(--color-accent-ink);
+	font-weight: 700;
+	font-size: 0.875rem;
+	text-decoration: none;
+}
+
+.fp-skip-link:focus {
+	top: 0.75rem;
+}
+
+.fp-footer {
+	margin-top: 2rem;
+	border-top: 1px solid var(--color-border-subtle);
+	background-color: var(--color-surface);
+	padding: 1.25rem;
+}
+
+.fp-footer-inner {
+	max-width: 78rem;
+	margin: 0 auto;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem 1.5rem;
+}
+
+.fp-footer-brand {
+	font-size: 0.8125rem;
+	color: var(--color-ink-muted);
+	margin: 0;
+}
+
+.fp-footer-nav {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.35rem 1rem;
+}
+
+.fp-footer-link {
+	color: var(--color-ink-secondary);
+	text-decoration: none;
+	font-size: 0.8125rem;
+	font-weight: 500;
+}
+
+.fp-footer-link:hover,
+.fp-footer-link[aria-current='page'] {
+	color: var(--color-ink-primary);
+	text-decoration: underline;
+}
+
+/* Public documentation pages */
+.fp-doc-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+	gap: 1rem;
+}
+
+.fp-prose {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	color: var(--color-ink-secondary);
+	font-size: 0.9375rem;
+	line-height: 1.6;
+}
+
+.fp-prose p {
+	margin: 0;
+	max-width: 72ch;
+}
+
+.fp-prose strong {
+	color: var(--color-ink-primary);
+}
+
+.fp-prose ul,
+.fp-prose ol {
+	margin: 0;
+	padding-left: 1.35rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	max-width: 72ch;
+}
+
+.fp-prose code {
+	font-family: var(--font-mono);
+	font-size: 0.85em;
+	color: var(--color-ink-primary);
+	background-color: var(--color-elevated);
+	border: 1px solid var(--color-border-subtle);
+	border-radius: 0.3rem;
+	padding: 0.08rem 0.35rem;
+}
+
+.fp-code-block {
+	margin: 0;
+	padding: 0.875rem 1rem;
+	border-radius: 0.625rem;
+	background-color: var(--color-canvas);
+	border: 1px solid var(--color-border-subtle);
+	color: var(--color-ink-primary);
+	font-family: var(--font-mono);
+	font-size: 0.8125rem;
+	line-height: 1.55;
+	overflow-x: auto;
+	white-space: pre;
+}

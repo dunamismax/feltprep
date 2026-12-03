@@ -20,6 +20,8 @@ class CiChangesTest(unittest.TestCase):
                 [
                     "BUILD.md",
                     "AGENTS.md",
+                    "CHANGELOG.md",
+                    "CONTRIBUTING.md",
                     "README.md",
                     "docs/benchmarks.md",
                     "docs/design.md",

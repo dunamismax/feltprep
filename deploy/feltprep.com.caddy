@@ -39,7 +39,7 @@ feltprep.com {
 		zone feltprep_compute {
 			match {
 				method POST
-				path /api/v1/preflight /api/v1/solves /api/v1/solutions/*/resume /api/v1/solutions/import /api/v1/reports/preflight /api/v1/reports /api/v1/reports/*/resume
+				path /api/v1/preflight /api/v1/solves /api/v1/solutions/*/resume /api/v1/solutions/*/exploit /api/v1/solutions/*/lock-fit /api/v1/solutions/import /api/v1/reports/preflight /api/v1/reports /api/v1/reports/*/resume
 			}
 			key {remote_host}
 			events 40

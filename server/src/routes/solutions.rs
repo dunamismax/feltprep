@@ -426,6 +426,7 @@ pub async fn import(
     let max_uncompressed = (state.config().max_solve_mem_bytes as usize).min(DEFAULT_MAX_UNCOMPRESSED_BYTES);
     let max_view_mem = state.config().max_solve_mem_bytes as usize;
 
+    let _permit = state.preflight_gate().acquire().await.map_err(|e| ApiError::internal("import gate", e))?;
     let decoded = tokio::task::spawn_blocking(move || -> Result<(SolutionView, Vec<u8>), ApiError> {
         let sol = if is_fpsol_magic(&body) {
             Solution::from_fpsol_bytes_with_limit(&body, max_uncompressed).map_err(ApiError::invalid_config)?
@@ -438,6 +439,7 @@ pub async fn import(
         if sol.config.locks.len() > 64 {
             return Err(ApiError::invalid_config("at most 64 node locks per spot"));
         }
+        sol.config.validate().map_err(ApiError::invalid_config)?;
         let view = SolutionView::new(sol).map_err(ApiError::invalid_config)?;
         let est = view.estimated_memory_bytes();
         if est > max_view_mem {

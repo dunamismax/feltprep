@@ -18,6 +18,11 @@
 	const libraryHref = resolve('/library');
 	const pricingHref = resolve('/pricing');
 	const styleHref = resolve('/style');
+	const aboutHref = resolve('/about');
+	const methodologyHref = resolve('/methodology');
+	const selfHostHref = resolve('/self-host');
+	const privacyHref = resolve('/privacy');
+	const termsHref = resolve('/terms');
 	const logoSrc = iconAssetPath('logo');
 
 	onMount(() => {
@@ -41,6 +46,8 @@
 		return { label: 'Free', cls: 'fp-tier-badge-warn' };
 	});
 </script>
+
+<a class="fp-skip-link" href="#main-content">Skip to main content</a>
 
 <header class="fp-header">
 	<a class="fp-brand" href={homeHref}>
@@ -142,8 +149,74 @@
 	</div>
 </header>
 
-<main class={isWideRoute ? 'fp-container-wide' : 'fp-container'}>
+<main id="main-content" class={isWideRoute ? 'fp-container-wide' : 'fp-container'}>
 	{@render children()}
 </main>
+
+<footer class="fp-footer">
+	<div class="fp-footer-inner">
+		<p class="fp-footer-brand">
+			FeltPrep · MIT open-source postflop GTO solver · Measured best-response exploitability · Zero
+			trackers
+		</p>
+		<nav class="fp-footer-nav" aria-label="Footer navigation">
+			<a
+				class="fp-footer-link"
+				href={aboutHref}
+				aria-current={page.url.pathname.startsWith('/about') ? 'page' : undefined}
+			>
+				About
+			</a>
+			<a
+				class="fp-footer-link"
+				href={methodologyHref}
+				aria-current={page.url.pathname.startsWith('/methodology') ? 'page' : undefined}
+			>
+				Methodology
+			</a>
+			<a
+				class="fp-footer-link"
+				href={selfHostHref}
+				aria-current={page.url.pathname.startsWith('/self-host') ? 'page' : undefined}
+			>
+				Self-Host
+			</a>
+			<a
+				class="fp-footer-link"
+				href={pricingHref}
+				aria-current={page.url.pathname.startsWith('/pricing') ? 'page' : undefined}
+			>
+				Pricing
+			</a>
+			<a
+				class="fp-footer-link"
+				href={privacyHref}
+				aria-current={page.url.pathname.startsWith('/privacy') ? 'page' : undefined}
+			>
+				Privacy
+			</a>
+			<a
+				class="fp-footer-link"
+				href={termsHref}
+				aria-current={page.url.pathname.startsWith('/terms') ? 'page' : undefined}
+			>
+				Terms
+			</a>
+			<!-- eslint-disable svelte/no-navigation-without-resolve -->
+			<a class="fp-footer-link" href="/third-party-notices.txt" rel="external">
+				Third-Party Notices
+			</a>
+			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			<a
+				class="fp-footer-link"
+				href="https://github.com/dunamismax/feltprep"
+				rel="noopener noreferrer"
+				target="_blank"
+			>
+				GitHub
+			</a>
+		</nav>
+	</div>
+</footer>
 
 <SignInSheet />

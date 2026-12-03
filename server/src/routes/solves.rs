@@ -31,6 +31,10 @@ use crate::state::AppState;
 const MAX_RANGE_CHARS: usize = 8192;
 /// Most `[[locks]]` one config may carry.
 const MAX_LOCKS: usize = 64;
+/// Maximum raise cap accepted by the HTTP API before building a tree.
+const MAX_RAISE_CAP: u32 = 8;
+/// Maximum bet/raise/donk sizes per street table accepted by the HTTP API.
+const MAX_SIZINGS_PER_TABLE: usize = 10;
 
 /// Checks a client-supplied config beyond `SolveConfig::validate`: server caps, and
 /// refusing approximations the engine does not implement (D-1).
@@ -40,6 +44,21 @@ pub fn check_config(cfg: &SolveConfig, max_iterations: u64) -> ApiResult<()> {
     }
     if cfg.locks.len() > MAX_LOCKS {
         return Err(ApiError::invalid_config(format!("at most {MAX_LOCKS} node locks per spot")));
+    }
+    if cfg.raise_cap > MAX_RAISE_CAP {
+        return Err(ApiError::invalid_config(format!("raise_cap must be <= {MAX_RAISE_CAP}, got {}", cfg.raise_cap)));
+    }
+    for (who, ps) in [("oop", &cfg.sizings.oop), ("ip", &cfg.sizings.ip)] {
+        for (st, ss) in [("flop", &ps.flop), ("turn", &ps.turn), ("river", &ps.river)] {
+            for (kind, tbl) in [("bet", &ss.bet), ("raise", &ss.raise), ("donk", &ss.donk)] {
+                if tbl.percents.len() > MAX_SIZINGS_PER_TABLE {
+                    return Err(ApiError::invalid_config(format!(
+                        "sizings.{who}.{st}.{kind} has {} sizings; at most {MAX_SIZINGS_PER_TABLE} per sizing table",
+                        tbl.percents.len()
+                    )));
+                }
+            }
+        }
     }
     cfg.validate().map_err(ApiError::invalid_config)?;
     if cfg.turn_chance_sampling {

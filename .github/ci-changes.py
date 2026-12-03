@@ -21,6 +21,7 @@ PROSE_ONLY_FILES = frozenset(
     {
         "AGENTS.md",
         "BUILD.md",
+        "CHANGELOG.md",
         "CONTRIBUTING.md",
         "LICENSE",
         "README.md",

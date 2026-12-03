@@ -91,11 +91,24 @@ test.describe('Live production checks (feltprep.com)', () => {
 			'/train',
 			'/library',
 			'/pricing',
+			'/about',
+			'/methodology',
+			'/self-host',
+			'/privacy',
+			'/terms',
 			'/style'
 		]) {
 			const res = await page.goto(route, { waitUntil: 'networkidle' });
 			expect(res?.status(), `${route} status`).toBe(200);
 		}
+
+		// Public notices & sitemap served cleanly with 200
+		const noticesResp = await request.get('/third-party-notices.txt');
+		expect(noticesResp.status()).toBe(200);
+		expect(await noticesResp.text()).toContain('FeltPrep — Third-Party Notices');
+		const sitemapResp = await request.get('/sitemap.xml');
+		expect(sitemapResp.status()).toBe(200);
+		expect(await sitemapResp.text()).toContain('https://feltprep.com/methodology');
 
 		// Reports page serves public canonical subset catalog cleanly without auth
 		await page.goto('/reports', { waitUntil: 'networkidle' });

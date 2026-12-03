@@ -10,10 +10,8 @@ This directory holds read-only copies of the upstream source repositories that F
 - **Where it lives in FeltPrep:**
   - FeltPrep keeps its own independent Git history rooted at a clean snapshot of `ucsandman/postflop@5fc7ee3`, preserving all copyright and MIT license notices.
   - The live Rust solver workspace (`engine/`, `cli/`, `wasm/`, `Cargo.toml`, `Cargo.lock`) remains at the repository root and is the engine FeltPrep builds on.
-  - Upstream's Next.js workbench, static marketing site, and upstream planning/error notes live under:
-    - [`reference/postflop-web/`](postflop-web/) — pure UI math modules (`lib/grid.ts`, `lib/range.ts`, `lib/config.ts`, `lib/trainer.ts`) and Next.js components for reference while building FeltPrep's Svelte 5 studio.
-    - [`reference/postflop-site/`](postflop-site/) — upstream marketing site and reference screenshots.
-    - [`reference/postflop-docs/`](postflop-docs/) — upstream `DECISIONS.md`, `ERRORS.md`, `tournament-plan.md`, `README.md`, and `launch.py`.
+  - Upstream planning and error-invariant notes live under [`reference/postflop-docs/`](postflop-docs/) (`DECISIONS.md`, `ERRORS.md`, `tournament-plan.md`, `README.md`, `launch.py`).
+  - Upstream's Next.js workbench (`reference/postflop-web/`) and marketing site (`reference/postflop-site/`) were retired prior to `v1.0.0` (`Q-5`, `P6.3`) once FeltPrep's native Svelte 5 studio reached completion; both remain preserved in Git history.
 
 ## 2. `MatthewPDingle/GTOpen` (Secondary reference & cross-check solver — Apache License 2.0)
 

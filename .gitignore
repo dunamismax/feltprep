@@ -24,8 +24,6 @@ node_modules/
 /web/.svelte-kit/
 /web/test-results*/
 /web/playwright-report*/
-/reference/postflop-web/.next/
-/reference/postflop-web/out/
 
 # wasm-pack outputs
 /wasm/pkg/

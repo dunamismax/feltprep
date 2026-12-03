@@ -12,6 +12,7 @@
 
 	const workbenchHref = resolve('/');
 	const setupHref = resolve('/setup');
+	const selfHostHref = resolve('/self-host');
 
 	// Owner-approved hosted pricing (Q-6). Must match the Stripe prices that
 	// STRIPE_PRICE_ID_MONTHLY / STRIPE_PRICE_ID_ANNUAL point at on feltprep.com.
@@ -199,7 +200,8 @@
 			</div>
 
 			<div class="fp-btn-row">
-				<a class="fp-btn fp-btn-secondary" href={workbenchHref}>Explore Curated Examples</a>
+				<a class="fp-btn fp-btn-secondary" href={selfHostHref}>Self-Hosting Guide</a>
+				<a class="fp-btn fp-btn-ghost" href={workbenchHref}>Explore Curated Examples</a>
 				<a
 					class="fp-btn fp-btn-ghost"
 					href="https://github.com/dunamismax/feltprep"

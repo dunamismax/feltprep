@@ -2697,3 +2697,167 @@ async fn aggregate_counts_and_admin_socket_report_live_totals_without_pii() {
 
     app.cleanup().await;
 }
+
+#[tokio::test]
+async fn import_fuzzing_zip_bomb_path_traversal_and_hosted_boundaries() {
+    // 1. Selfhost upload-fuzzing, zip-bomb, config caps, and path-traversal checks.
+    let Some(app) = spawn_app(Mode::Selfhost, |c| {
+        c.max_solve_mem_bytes = 256 * 1024;
+    })
+    .await
+    else {
+        return;
+    };
+
+    // Fuzz malformed / truncated / binary / JSON / structure-mismatch payloads on import.
+    let fuzz_cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", vec![]),
+        ("short-magic", b"FPSOL\0\x01".to_vec()),
+        ("bad-version", {
+            let mut v = vec![0u8; 64];
+            v[0..6].copy_from_slice(b"FPSOL\0");
+            v[6..8].copy_from_slice(&99u16.to_le_bytes());
+            v
+        }),
+        ("bad-flags", {
+            let mut v = vec![0u8; 64];
+            v[0..6].copy_from_slice(b"FPSOL\0");
+            v[6..8].copy_from_slice(&1u16.to_le_bytes());
+            v[8..12].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+            v
+        }),
+        ("invalid-json", b"{not valid json".to_vec()),
+        ("empty-json-object", b"{}".to_vec()),
+        ("nul-bytes", vec![0u8; 256]),
+        ("high-entropy", (0..512u32).map(|i| ((i.wrapping_mul(2654435761)) >> 24) as u8).collect()),
+    ];
+    for (label, payload) in fuzz_cases {
+        let r = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", payload).await;
+        assert!(
+            r.status == StatusCode::BAD_REQUEST || r.status == StatusCode::UNPROCESSABLE_ENTITY,
+            "fuzz case {label} returned unexpected {}: {}",
+            r.status,
+            r.body
+        );
+    }
+
+    // Crafted .fpsol with spoofed header claiming uncompressed_len > cap -> rejected cleanly.
+    let example_path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../solutions/examples/river-srp-qjh2h8c4d.fpsol");
+    let mut bomb = std::fs::read(&example_path).expect("read featured river fpsol");
+    bomb[16..24].copy_from_slice(&(600u64 * 1024 * 1024).to_le_bytes());
+    let r = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", bomb).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "oversized header must be rejected: {}", r.body);
+
+    // Tampered compressed payload (SHA-256 mismatch) -> rejected cleanly.
+    let mut tampered = std::fs::read(&example_path).expect("read featured river fpsol");
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x55;
+    let r = app.post_bytes("/api/v1/solutions/import", "application/octet-stream", tampered).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "tampered fpsol must be rejected: {}", r.body);
+
+    // Path-traversal attempts on solution ID/slug lookup and export never escape data_dir.
+    for path in [
+        "/api/v1/solutions/..%2F..%2Fetc%2Fpasswd",
+        "/api/v1/solutions/..%2F..%2Fetc%2Fpasswd/export?format=fpsol",
+        "/api/v1/solutions/%2e%2e%2fCargo.toml",
+        "/api/v1/solutions/turn-srp-qjh2h8c/export?format=../../etc/passwd",
+    ] {
+        let r = app.get(path).await;
+        assert!(
+            r.status == StatusCode::NOT_FOUND || r.status == StatusCode::UNPROCESSABLE_ENTITY,
+            "traversal path {path} returned unexpected {}",
+            r.status
+        );
+    }
+
+    // Excessive raise_cap and sizing-table length are refused by check_config before tree build.
+    let mut bad_cfg = river_cfg(10);
+    bad_cfg["raise_cap"] = json!(99);
+    let r = app.post("/api/v1/preflight", json!({ "config": bad_cfg })).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "excessive raise_cap: {}", r.body);
+
+    let mut wide_cfg = river_cfg(10);
+    wide_cfg["sizings"]["oop"]["river"]["bet"] = json!({
+        "percents": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0],
+        "allin": true
+    });
+    let r = app.post("/api/v1/preflight", json!({ "config": wide_cfg })).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "excessive sizing table: {}", r.body);
+
+    app.cleanup().await;
+
+    // 2. Hosted-mode complete unauthenticated boundary & open-redirect audit.
+    let Some(hosted) = spawn_app(Mode::Hosted, |c| {
+        c.google = Some(feltprep_server::config::GoogleOAuthConfig {
+            client_id: "test-client-id".into(),
+            client_secret: "test-client-secret".into(),
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token_url: "https://oauth2.googleapis.com/token".into(),
+            jwks_url: "https://www.googleapis.com/oauth2/v3/certs".into(),
+            issuers: vec!["https://accounts.google.com".into()],
+        });
+        c.stripe = Some(feltprep_server::config::StripeConfig {
+            secret_key: "sk_test_dummy".into(),
+            webhook_secret: "whsec_dummy".into(),
+            price_id_monthly: Some("price_m".into()),
+            price_id_annual: Some("price_a".into()),
+            api_base: "https://api.stripe.com".into(),
+            webhook_tolerance_secs: 300,
+        });
+    })
+    .await
+    else {
+        return;
+    };
+    hosted.seed_featured().await;
+
+    // Every compute, private-library, admin, and billing endpoint rejects unauthenticated callers with 401.
+    let unauth_posts = [
+        ("/api/v1/preflight", json!({ "config": river_cfg(10) })),
+        ("/api/v1/solves", json!({ "config": river_cfg(10) })),
+        ("/api/v1/solutions/turn-srp-qjh2h8c/resume", json!({ "add_iterations": 10 })),
+        ("/api/v1/solutions/turn-srp-qjh2h8c/exploit", json!({ "locks": [] })),
+        (
+            "/api/v1/solutions/turn-srp-qjh2h8c/lock-fit",
+            json!({ "node": 0, "mode": "direct", "target_freqs": [0.5, 0.5] }),
+        ),
+        ("/api/v1/reports/preflight", json!({ "subset": "25", "config": river_cfg(10) })),
+        ("/api/v1/reports", json!({ "subset": "25", "config": river_cfg(10) })),
+        ("/api/v1/billing/checkout", json!({ "interval": "monthly" })),
+        ("/api/v1/billing/portal", json!({})),
+    ];
+    for (path, body) in unauth_posts {
+        let r = hosted.post(path, body).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "POST {path} must require auth in hosted mode: {}", r.body);
+    }
+    let r = hosted.post_bytes("/api/v1/solutions/import", "application/octet-stream", b"{}".to_vec()).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "import must require auth in hosted mode");
+    let r = hosted.get("/api/v1/admin/overview").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "admin overview must require auth in hosted mode");
+    let r = hosted.get("/api/v1/reports").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "reports list must require auth in hosted mode");
+    let r = hosted.get("/api/v1/solves").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "solves list must require auth in hosted mode");
+
+    // Open-redirect protection on /api/v1/auth/google/start?next=...
+    for bad_next in ["https://evil.example", "//evil.example/phish", "/\\evil.example"] {
+        let r = hosted.get(&format!("/api/v1/auth/google/start?next={bad_next}")).await;
+        assert_eq!(r.status, StatusCode::FOUND);
+        let oauth_cookie = cookie_pair_from_set_cookie(&r.headers, "fp_oauth").expect("fp_oauth set");
+        let payload =
+            feltprep_server::auth::verify_cookie_payload(&hosted.state.config().session_secret, &oauth_cookie.0)
+                .expect("valid signed oauth cookie");
+        let parsed: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(parsed["next"], "/", "bad next={bad_next} must be clamped to /");
+    }
+
+    // Security headers present on responses.
+    let r = hosted.get("/api/v1/config").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.headers.get("content-security-policy").is_some());
+    assert_eq!(r.headers.get("x-frame-options").and_then(|v| v.to_str().ok()), Some("DENY"));
+    assert_eq!(r.headers.get("x-content-type-options").and_then(|v| v.to_str().ok()), Some("nosniff"));
+
+    hosted.cleanup().await;
+}

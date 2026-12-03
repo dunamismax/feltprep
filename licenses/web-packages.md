@@ -1,6 +1,6 @@
 # Web Package Dependencies Added by FeltPrep (`web/package.json`)
 
-Pinned exact in `web/package.json` and `web/pnpm-lock.yaml` (`saveExact: true`, `engineStrict: true`, Node `26.13.1`, pnpm `12.18.0`). All packages below are build/test-time devDependencies; Svelte 5 runtime code compiled into the static bundle is MIT-licensed.
+Pinned exact in `web/package.json` and `web/pnpm-lock.yaml` (`saveExact: true`, `engineStrict: true`, Node `26.13.1`, pnpm `12.18.0`). All packages below are build/test-time devDependencies; the full browser-runtime closure (29 packages, all `MIT` or `Apache-2.0`) is generated and enforced on every `pnpm build` by `pnpm notices` (`web/scripts/third-party.js`), written to [`licenses/browser-packages.txt`](browser-packages.txt) and served publicly at `/third-party-notices.txt`. Re-audited with `pnpm audit` on **2026-12-03** (`0` vulnerabilities).
 
 | Package | Pinned version | License |
 | --- | --- | --- |

@@ -110,7 +110,7 @@ FeltPrep runs on **Rust `1.99.1`** (`engine`, `cli`, `server` on Axum + Tokio + 
 | Solver API server | `server/` (`feltprep-api`, `127.0.0.1:4326`) — Axum HTTP + SSE progress streaming, memory preflight, bounded Rayon solve queue, PostgreSQL 18 metadata, `.fpsol` storage, LRU `SolutionView` cache |
 | Web studio | `web/` — SvelteKit 3 + Svelte 5 + TypeScript 6 + Tailwind CSS 4 static bundle served directly by Caddy on `ubuntu-vm` (or `--static-dir` in local/Docker runs) |
 | Database | PostgreSQL 18 (`feltprep` / `app` schema) with SQLx migrations (`server/migrations/`) |
-| Reference solvers | `reference/gtopen/` (GTOpen Apache-2.0 cross-check solver & feature reference) and `reference/postflop-*` (upstream Next.js workbench/site/docs reference) |
+| Reference solvers | `reference/gtopen/` (GTOpen Apache-2.0 cross-check solver & feature reference) and `reference/postflop-docs/` (upstream design & error invariants; `postflop-web`/`site` retired at `P6.3` per `D-17`) |
 | Hosting | `ubuntu-vm`, Caddy HTTPS + static file serving + `/api/*` reverse proxy to `feltprep-api` systemd unit; plus turnkey Docker Compose kit in `deploy/docker/` |
 
 **Where new code goes:**
@@ -155,8 +155,6 @@ feltprep/
 ├── reference/                      Read-only upstream references (excluded from root Cargo workspace)
 │   ├── README.md                   Exact commits, licenses, and usage guide
 │   ├── gtopen/                     MatthewPDingle/GTOpen @ 5983432 (Apache-2.0)
-│   ├── postflop-web/               Upstream ucsandman/postflop Next.js workbench
-│   ├── postflop-site/              Upstream ucsandman/postflop marketing site
 │   └── postflop-docs/              Upstream DECISIONS.md, ERRORS.md, tournament-plan.md, README.md
 └── artifacts/                      Ignored by Git: scratch solves, profiles, captures, temp outputs
 ```
