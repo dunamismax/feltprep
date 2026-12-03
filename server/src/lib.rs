@@ -12,6 +12,7 @@ pub mod db;
 pub mod error;
 pub mod extract;
 pub mod jobs;
+pub mod reports;
 pub mod routes;
 pub mod security;
 pub mod state;
@@ -47,6 +48,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/solves/{id}", get(routes::solves::get))
         .route("/api/v1/solves/{id}/events", get(routes::solves::events))
         .route("/api/v1/solves/{id}/cancel", post(routes::solves::cancel))
+        .route("/api/v1/reports/subsets", get(routes::reports::subsets))
+        .route("/api/v1/reports/preflight", post(routes::reports::preflight))
+        .route("/api/v1/reports", post(routes::reports::create).get(routes::reports::list))
+        .route(
+            "/api/v1/reports/{id}",
+            get(routes::reports::get).patch(routes::reports::patch).delete(routes::reports::delete),
+        )
+        .route("/api/v1/reports/{id}/aggregate", get(routes::reports::aggregate))
+        .route("/api/v1/reports/{id}/events", get(routes::reports::events))
+        .route("/api/v1/reports/{id}/pause", post(routes::reports::pause))
+        .route("/api/v1/reports/{id}/resume", post(routes::reports::resume))
+        .route("/api/v1/reports/{id}/cancel", post(routes::reports::cancel))
         .route("/api/v1/solutions", get(routes::solutions::list))
         .route("/api/v1/solutions/featured", get(routes::solutions::featured))
         .route(

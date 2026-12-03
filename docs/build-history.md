@@ -14,6 +14,13 @@ hashes refer to `main`.
 
 <!-- newest entries go directly below this line -->
 
+### Handoff rotated from BUILD.md on 2026-12-02 (`D-16` / `P7.6`)
+
+**2026-12-02 · Recorded `D-16` (FeltPrep as flagship Rust poker focus) and added post-1.0 RiverMind integration (`P7.6`); refreshed `README.md` status.**
+- **Decision (`D-16`):** Recorded owner decision making FeltPrep the primary Rust poker project and active engineering focus after RiverMind Poker stopped Phase 9 Rust MCCFR/search R&D (`D-33`) to finish `v1.0.0` and enter maintenance mode.
+- **Post-1.0 roadmap (`P7.6`):** Added `P7.6 · RiverMind Poker solver integration` to Phase 7 in `BUILD.md` and `docs/roadmap.md` so FeltPrep's Rust `engine` can eventually power RiverMind Poker without maintaining two separate solver engines.
+- **Docs alignment:** Updated `AGENTS.md` (`D-16`) and refreshed `README.md` to reflect live `https://feltprep.com`, Stripe Live Mode, and Phase 3 progress (`P3.1`–`P3.4` live & archived; `P3.5` Trainer next); rotated `P3.2` handoff to `docs/build-history.md`.
+
 ### Phase 3 closed & archived from BUILD.md on 2026-12-02 (`P3.5` + Phase 3 exit criteria)
 
 ## Phase 3 · Best-in-class study tools

@@ -10,6 +10,7 @@ use tokio::sync::{watch, Mutex, Semaphore};
 use crate::cache::SolutionCache;
 use crate::config::Config;
 use crate::jobs::JobManager;
+use crate::reports::ReportRunner;
 use crate::security::RateLimiter;
 
 /// Preflight builds the whole game tree, so only this many run at once.
@@ -27,6 +28,7 @@ struct Inner {
     config: Config,
     db: PgPool,
     jobs: JobManager,
+    reports: ReportRunner,
     cache: SolutionCache,
     limiter: RateLimiter,
     http: reqwest::Client,
@@ -44,6 +46,7 @@ impl AppState {
             config.auth_rate_limit_per_min,
         );
         let cache = SolutionCache::new(config.data_dir.clone(), config.cache_mem_bytes);
+        let reports = ReportRunner::new(db.clone(), jobs.clone(), !config.candidate);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -53,6 +56,7 @@ impl AppState {
             config,
             db,
             jobs,
+            reports,
             cache,
             limiter,
             http,
@@ -71,6 +75,9 @@ impl AppState {
     }
     pub fn jobs(&self) -> &JobManager {
         &self.0.jobs
+    }
+    pub fn reports(&self) -> &ReportRunner {
+        &self.0.reports
     }
     pub fn cache(&self) -> &SolutionCache {
         &self.0.cache

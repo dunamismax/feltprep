@@ -422,6 +422,24 @@ pub struct QueueStats {
 #[derive(Clone)]
 pub struct JobManager(Arc<Inner>);
 
+/// RAII reservation of one solve slot and its estimated memory budget on [`JobManager`].
+pub struct ComputeSlotGuard {
+    mgr: JobManager,
+    reserved_bytes: u64,
+}
+
+impl Drop for ComputeSlotGuard {
+    fn drop(&mut self) {
+        {
+            let mut s = lock(&self.mgr.0.sched);
+            s.running = s.running.saturating_sub(1);
+            s.reserved_bytes = s.reserved_bytes.saturating_sub(self.reserved_bytes);
+        }
+        self.mgr.0.idle.notify_waiters();
+        self.mgr.schedule();
+    }
+}
+
 impl JobManager {
     pub fn new(db: PgPool, data_dir: PathBuf, threads: usize, limits: Limits, accepting: bool) -> Result<Self, String> {
         let pool = rayon::ThreadPoolBuilder::new()
@@ -442,6 +460,42 @@ impl JobManager {
 
     pub fn limits(&self) -> &Limits {
         &self.0.limits
+    }
+
+    pub fn pool(&self) -> Arc<rayon::ThreadPool> {
+        self.0.pool.clone()
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.0.data_dir
+    }
+
+    /// Acquires one solve slot and reserves `estimated_bytes` inside the shared single-solve
+    /// memory/concurrency budget. Used by `ReportRunner` so multi-flop batch solving never
+    /// overlaps interactive solves or exceeds `FELTPREP_MAX_SOLVE_MEM_MB` (D-8).
+    ///
+    /// Interactive queued solves (`s.queue`) get priority between flops of a report.
+    /// Returns `None` if `cancel` flips or the server stops accepting work before a slot opens.
+    pub async fn acquire_compute_slot(&self, estimated_bytes: u64, cancel: &AtomicBool) -> Option<ComputeSlotGuard> {
+        loop {
+            if cancel.load(Ordering::SeqCst) || !self.is_accepting() {
+                return None;
+            }
+            let notified = self.0.idle.notified();
+            {
+                let mut s = lock(&self.0.sched);
+                let limits = &self.0.limits;
+                if s.queue.is_empty()
+                    && s.running < limits.max_concurrent_solves
+                    && s.reserved_bytes + estimated_bytes <= limits.max_solve_mem_bytes
+                {
+                    s.running += 1;
+                    s.reserved_bytes += estimated_bytes;
+                    return Some(ComputeSlotGuard { mgr: self.clone(), reserved_bytes: estimated_bytes });
+                }
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(100), notified).await;
+        }
     }
 
     pub fn solutions_dir(&self) -> PathBuf {

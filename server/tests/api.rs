@@ -2272,3 +2272,383 @@ async fn drill_endpoint_deals_weighted_hands_filters_grades_and_enforces_isolati
     mock.task.abort();
     hosted.cleanup().await;
 }
+
+/// Small, fast flop SpotConfig for aggregate report integration tests.
+fn fast_flop_report_cfg(max_iterations: u64) -> Value {
+    json!({
+        "board": "Ac Kc 2d",
+        "oop_range": "AA,KK,QQ,AKs",
+        "ip_range": "QQ,JJ,AQs,KQs",
+        "starting_pot": 10.0,
+        "effective_stack": 15.0,
+        "raise_cap": 1,
+        "allin_threshold": 67.0,
+        "target_exploitability": 0.5,
+        "max_iterations": max_iterations,
+        "sizings": {
+            "oop": {
+                "flop": { "bet": { "percents": [50.0], "allin": true }, "raise": { "percents": [], "allin": true } },
+                "turn": {},
+                "river": {}
+            },
+            "ip": {
+                "flop": { "bet": { "percents": [50.0], "allin": true }, "raise": { "percents": [], "allin": true } },
+                "turn": {},
+                "river": {}
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn aggregate_reports_subsets_preflight_run_sse_aggregate_and_drilldown() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+
+    // 1. Public canonical subsets catalog (25 / 47 / 95 / 184 / 1755).
+    let subs = app.get("/api/v1/reports/subsets").await;
+    assert_eq!(subs.status, StatusCode::OK, "{}", subs.body);
+    let arr = subs.body["subsets"].as_array().unwrap();
+    let ids: Vec<&str> = arr.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["25", "47", "95", "184", "1755"]);
+    for s in arr {
+        assert!((s["total_weight"].as_f64().unwrap() - 22100.0).abs() < 1e-2);
+    }
+
+    // 2. Preflight validates config, discovers flop lines, and estimates memory/time.
+    let pre = app
+        .post(
+            "/api/v1/reports/preflight",
+            json!({
+                "config": fast_flop_report_cfg(15),
+                "subset": "25",
+                "storage": "f32",
+                "save_solutions": true,
+            }),
+        )
+        .await;
+    assert_eq!(pre.status, StatusCode::OK, "{}", pre.body);
+    assert_eq!(pre.body["total_flops"], 25);
+    assert_eq!(pre.body["fits"], true);
+    assert!(pre.body["estimated_seconds_per_flop"].as_f64().unwrap() > 0.0);
+    assert!(pre.body["estimated_total_seconds"].as_f64().unwrap() > 0.0);
+    let avail = pre.body["available_lines"].as_array().unwrap();
+    assert!(avail.iter().any(|l| l == ""));
+    assert!(avail.iter().any(|l| l == "check"));
+
+    // Rejects board-specific locks on multi-flop reports.
+    let mut locked_cfg = fast_flop_report_cfg(15);
+    locked_cfg["locks"] = json!([{ "node": 0, "freqs": [1.0, 0.0, 0.0] }]);
+    let bad_lock = app.post("/api/v1/reports/preflight", json!({ "config": locked_cfg, "subset": "25" })).await;
+    assert_eq!(bad_lock.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Create a 3-flop custom report covering distinct textures with `.fpsol` drill-down enabled.
+    let create = app
+        .post(
+            "/api/v1/reports",
+            json!({
+                "config": fast_flop_report_cfg(15),
+                "subset": "custom",
+                "custom_flops": ["Ac Kc 2c", "Qs Qd 7s", "9c 8d 7h"],
+                "save_solutions": true,
+                "lines": ["", "check"],
+                "title": "Three-Texture Smoke Report",
+            }),
+        )
+        .await;
+    assert_eq!(create.status, StatusCode::ACCEPTED, "{}", create.body);
+    let report_id = create.body["id"].as_str().unwrap().to_string();
+    assert!(create.headers.get(header::LOCATION).unwrap().to_str().unwrap().ends_with(&report_id));
+
+    // 4. Stream SSE events to completion and check formatted summary readouts.
+    let evs = app.sse(&format!("/api/v1/reports/{report_id}/events"), |_, _| false).await;
+    assert!(evs.iter().any(|(name, _)| name == "snapshot"), "expected initial snapshot");
+    assert!(evs.iter().any(|(name, _)| name == "completed"), "expected terminal completed event: {evs:?}");
+    let flop_completed_events: Vec<&Value> =
+        evs.iter().filter(|(name, _)| name == "flop_completed").map(|(_, v)| v).collect();
+    for ev in &flop_completed_events {
+        let summary = ev["summary"].as_str().unwrap();
+        assert!(summary.contains("flop ") && summary.contains("% pot · ETA "), "unexpected summary: {summary}");
+    }
+
+    // 5. Inspect report detail and verify every flop saved a valid drill-down `.fpsol`.
+    let detail = app.get(&format!("/api/v1/reports/{report_id}")).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["status"], "completed");
+    assert_eq!(detail.body["completed_flops"], 3);
+    let flops = detail.body["flops"].as_array().unwrap();
+    assert_eq!(flops.len(), 3);
+    let first_sol_id = flops[0]["solution_id"].as_str().expect("drill-down solution_id");
+    let drill_node = app.get(&format!("/api/v1/solutions/{first_sol_id}/nodes/0")).await;
+    assert_eq!(drill_node.status, StatusCode::OK, "drill-down solution must open in Workbench");
+
+    // 6. Inspect weighted aggregates at root ("") and "check" lines.
+    let agg_root = app.get(&format!("/api/v1/reports/{report_id}/aggregate")).await;
+    assert_eq!(agg_root.status, StatusCode::OK, "{}", agg_root.body);
+    assert_eq!(agg_root.body["completed_flops"], 3);
+    assert!((agg_root.body["coverage_pct"].as_f64().unwrap() - 100.0).abs() < 1e-3);
+    let oop_ev = agg_root.body["oop_ev"].as_f64().unwrap();
+    let ip_ev = agg_root.body["ip_ev"].as_f64().unwrap();
+    assert!((oop_ev + ip_ev).abs() < 0.05, "zero-sum EV mismatch: oop={oop_ev}, ip={ip_ev}");
+    let oop_eq = agg_root.body["oop_equity"].as_f64().unwrap();
+    let ip_eq = agg_root.body["ip_equity"].as_f64().unwrap();
+    assert!((oop_eq + ip_eq - 1.0).abs() < 1e-3, "equities must sum to 1: {oop_eq} + {ip_eq}");
+
+    let suit_keys: Vec<&str> =
+        agg_root.body["by_suit_texture"].as_array().unwrap().iter().map(|g| g["key"].as_str().unwrap()).collect();
+    assert_eq!(suit_keys, vec!["monotone", "two_tone", "rainbow"]);
+    let pair_keys: Vec<&str> =
+        agg_root.body["by_pairing"].as_array().unwrap().iter().map(|g| g["key"].as_str().unwrap()).collect();
+    assert_eq!(pair_keys, vec!["unpaired", "paired"]);
+    let conn_keys: Vec<&str> =
+        agg_root.body["by_connectedness"].as_array().unwrap().iter().map(|g| g["key"].as_str().unwrap()).collect();
+    assert_eq!(conn_keys, vec!["connected", "disconnected"]);
+    let hand_classes = agg_root.body["by_hand_class"].as_array().unwrap();
+    assert_eq!(hand_classes.len(), 169);
+    let aa = &hand_classes[0];
+    assert_eq!(aa["label"], "AA");
+    assert_eq!(aa["flop_count"], 3);
+    assert!(aa["ev"].as_f64().is_some());
+
+    let agg_check = app.get(&format!("/api/v1/reports/{report_id}/aggregate?line=check")).await;
+    assert_eq!(agg_check.status, StatusCode::OK, "{}", agg_check.body);
+    assert_eq!(agg_check.body["line"], "check");
+    assert_eq!(agg_check.body["player"], 1);
+
+    // 7. PATCH metadata + list + DELETE.
+    let patched = app
+        .send(
+            Request::patch(format!("/api/v1/reports/{report_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "127.0.0.1:4326")
+                .body(Body::from(json!({ "title": "Renamed Report", "notes": "Updated notes" }).to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.body);
+    assert_eq!(patched.body["title"], "Renamed Report");
+
+    let list = app.get("/api/v1/reports").await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["total"], 1);
+
+    let del = app
+        .send(
+            Request::delete(format!("/api/v1/reports/{report_id}"))
+                .header(header::HOST, "127.0.0.1:4326")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(del.status, StatusCode::NO_CONTENT);
+    assert_eq!(app.get(&format!("/api/v1/reports/{report_id}")).await.status, StatusCode::NOT_FOUND);
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn aggregate_reports_crash_resume_pause_and_cancel_across_restarts() {
+    let Some(app) = spawn_app(Mode::Selfhost, |_| {}).await else { return };
+
+    // 1. Run a 2-flop report to completion so we have real persisted metrics, then simulate
+    //    a crash mid-report (flop 0 completed, flop 1 stuck 'running', flop 2 'pending') and
+    //    verify a fresh ReportRunner reconciles and completes flops 1 & 2 without touching flop 0!
+    let create = app
+        .post(
+            "/api/v1/reports",
+            json!({
+                "config": fast_flop_report_cfg(10),
+                "subset": "custom",
+                "custom_flops": ["Ac Kd 7h", "Qs Jh 2h", "8c 7d 6h"],
+                "lines": [""],
+            }),
+        )
+        .await;
+    assert_eq!(create.status, StatusCode::ACCEPTED, "{}", create.body);
+    let report_id = Uuid::parse_str(create.body["id"].as_str().unwrap()).unwrap();
+    let _ = app.sse(&format!("/api/v1/reports/{report_id}/events"), |_, _| false).await;
+
+    // Simulate crash state in PostgreSQL: flop 0 stayed completed, flop 1 interrupted while running,
+    // flop 2 still pending, report still marked 'running' with completed_flops = 1.
+    sqlx::query(
+        "UPDATE report_flops SET status = 'running', metrics = NULL, iterations = 0, finished_at = NULL \
+         WHERE report_id = $1 AND flop_index = 1",
+    )
+    .bind(report_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE report_flops SET status = 'pending', metrics = NULL, iterations = 0, finished_at = NULL \
+         WHERE report_id = $1 AND flop_index = 2",
+    )
+    .bind(report_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE reports SET status = 'running', completed_flops = 1, finished_at = NULL WHERE id = $1")
+        .bind(report_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let flop0_before: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT finished_at FROM report_flops WHERE report_id = $1 AND flop_index = 0")
+            .bind(report_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+
+    // Boot a fresh ReportRunner (simulating process restart) and call reconcile_and_resume().
+    let restarted = feltprep_server::reports::ReportRunner::new(app.pool.clone(), app.state.jobs().clone(), true);
+    let (reset_flops, resumed_reports) = restarted.reconcile_and_resume().await.unwrap();
+    assert_eq!(reset_flops, 1, "interrupted flop 1 must reset to pending");
+    assert_eq!(resumed_reports, 1, "running report must auto-resume");
+
+    // Wait for restarted runner to finish flops 1 and 2.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let row = restarted.get_row(report_id, None).await.unwrap();
+        if row.status == "completed" {
+            assert_eq!(row.completed_flops, 3);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "restarted report did not complete in time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let flop0_after: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT finished_at FROM report_flops WHERE report_id = $1 AND flop_index = 0")
+            .bind(report_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(flop0_before, flop0_after, "completed flop 0 must never be lost or re-solved on restart");
+    restarted.shutdown(Duration::from_secs(5)).await;
+
+    // 2. Test Pause -> Resume -> Complete and Cancel on a paused report.
+    sqlx::query(
+        "UPDATE report_flops SET status = 'pending', metrics = NULL, iterations = 0, finished_at = NULL \
+         WHERE report_id = $1 AND flop_index = 2",
+    )
+    .bind(report_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE reports SET status = 'paused', completed_flops = 2, paused_at = now(), finished_at = NULL WHERE id = $1")
+        .bind(report_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let resumed = app.post(&format!("/api/v1/reports/{report_id}/resume"), json!({})).await;
+    assert_eq!(resumed.status, StatusCode::OK, "{}", resumed.body);
+    let evs = app.sse(&format!("/api/v1/reports/{report_id}/events"), |_, _| false).await;
+    assert!(evs.iter().any(|(name, _)| name == "completed"), "resumed paused report must complete: {evs:?}");
+
+    // Cancel a paused report cleanly.
+    sqlx::query("UPDATE reports SET status = 'paused', finished_at = NULL WHERE id = $1")
+        .bind(report_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let cancelled = app.post(&format!("/api/v1/reports/{report_id}/cancel"), json!({})).await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+    assert_eq!(cancelled.body["status"], "cancelled");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn aggregate_reports_hosted_auth_entitlement_and_user_isolation() {
+    let mock = MockGoogleOidc::spawn().await;
+    let Some(hosted) = spawn_app(Mode::Hosted, |c| {
+        c.google = Some(mock.oauth_config());
+        c.owner_emails = vec!["owner@feltprep.test".into()];
+    })
+    .await
+    else {
+        mock.task.abort();
+        return;
+    };
+
+    // Subsets catalog is public, compute/read routes require auth + entitlement.
+    assert_eq!(hosted.get("/api/v1/reports/subsets").await.status, StatusCode::OK);
+    assert_eq!(
+        hosted
+            .post("/api/v1/reports/preflight", json!({ "config": fast_flop_report_cfg(10), "subset": "25" }))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(hosted.get("/api/v1/reports").await.status, StatusCode::UNAUTHORIZED);
+
+    let (owner_cookie, _, _) = mock.sign_in(&hosted, "sub-rep-owner", "owner@feltprep.test", "Owner", "/").await;
+    let (free_cookie, _, _) = mock.sign_in(&hosted, "sub-rep-free", "free@feltprep.test", "Free", "/").await;
+    let (sub_cookie, _, _) = mock.sign_in(&hosted, "sub-rep-pro", "pro@feltprep.test", "Pro", "/").await;
+
+    // Free user gets 402 subscription_required.
+    assert_eq!(
+        hosted
+            .post_cookie(
+                "/api/v1/reports/preflight",
+                &free_cookie,
+                json!({ "config": fast_flop_report_cfg(10), "subset": "25" }),
+            )
+            .await
+            .status,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // Grant active subscription to pro@feltprep.test.
+    let sub_me = hosted.get_cookie("/api/v1/auth/me", &sub_cookie).await;
+    let sub_uuid = Uuid::parse_str(sub_me.body["user"]["id"].as_str().unwrap()).unwrap();
+    sqlx::query("INSERT INTO subscriptions (user_id, status) VALUES ($1, 'active') ON CONFLICT (user_id) DO UPDATE SET status = 'active'")
+        .bind(sub_uuid)
+        .execute(&hosted.pool)
+        .await
+        .unwrap();
+
+    // Owner creates a 2-flop report.
+    let create = hosted
+        .post_cookie(
+            "/api/v1/reports",
+            &owner_cookie,
+            json!({
+                "config": fast_flop_report_cfg(10),
+                "subset": "custom",
+                "custom_flops": ["Ac Kd 7h", "7c 5d 2h"],
+                "lines": [""],
+            }),
+        )
+        .await;
+    assert_eq!(create.status, StatusCode::ACCEPTED, "{}", create.body);
+    let report_id = create.body["id"].as_str().unwrap().to_string();
+    let _ = hosted.sse_cookie(&format!("/api/v1/reports/{report_id}/events"), &owner_cookie).await;
+
+    assert_eq!(hosted.get_cookie(&format!("/api/v1/reports/{report_id}"), &owner_cookie).await.status, StatusCode::OK);
+    assert_eq!(
+        hosted.get_cookie(&format!("/api/v1/reports/{report_id}/aggregate"), &owner_cookie).await.status,
+        StatusCode::OK
+    );
+
+    // Strict cross-user isolation: another subscribed user receives 404 on every endpoint.
+    assert_eq!(
+        hosted.get_cookie(&format!("/api/v1/reports/{report_id}"), &sub_cookie).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        hosted.get_cookie(&format!("/api/v1/reports/{report_id}/aggregate"), &sub_cookie).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        hosted.post_cookie(&format!("/api/v1/reports/{report_id}/pause"), &sub_cookie, json!({})).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        hosted.post_cookie(&format!("/api/v1/reports/{report_id}/cancel"), &sub_cookie, json!({})).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    mock.task.abort();
+    hosted.cleanup().await;
+}

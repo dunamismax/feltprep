@@ -180,7 +180,21 @@ async fn serve(config: Config) -> Result<(), String> {
         memory_budget_mb = config.memory_budget_mb(),
         "feltprep-api starting"
     );
+    let is_candidate = config.candidate;
     let state = AppState::new(config, pool.clone(), jobs.clone(), shutdown_rx);
+    if !is_candidate {
+        let (reset_flops, resumed_reports) = state.reports().reconcile_and_resume().await.map_err(|e| {
+            format!("cannot reconcile aggregate reports ({})", feltprep_server::error::db_error_kind(&e))
+        })?;
+        if reset_flops > 0 || resumed_reports > 0 {
+            tracing::info!(
+                reset_flops,
+                resumed_reports,
+                "reconciled interrupted aggregate report flops and resumed active reports"
+            );
+        }
+    }
+    let drain_reports = state.reports().clone();
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await.map_err(|e| format!("cannot bind {bind}: {e}"))?;
 
@@ -188,8 +202,9 @@ async fn serve(config: Config) -> Result<(), String> {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
-            tracing::info!("shutdown requested; cancelling solves and closing streams");
+            tracing::info!("shutdown requested; interrupting reports, cancelling solves, and closing streams");
             let _ = shutdown_tx.send(true);
+            drain_reports.shutdown(SHUTDOWN_GRACE).await;
             drain_jobs.shutdown(SHUTDOWN_GRACE).await;
         })
         .await

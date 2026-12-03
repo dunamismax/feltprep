@@ -289,6 +289,51 @@ Downloads the solution as a compact `.fpsol` archive (`format=fpsol`, default, `
 
 Requires `Entitled` and consumes a `Compute` rate-limit token. Accepts raw `.fpsol` binary (`application/octet-stream`) or `postflop` JSON v1/v2/v3 (`application/json`) up to `FELTPREP_MAX_IMPORT_BYTES` (default 64 MiB). Optional query parameters: `title`, `notes`, `tags` (comma-separated). Verifies SHA-256 (for `.fpsol`), zstd decompression cap, full `Solution::validate_structure()` + `SolutionView::new` tree guard, memory fit, and per-user storage quota (`507 storage_quota_exceeded`), writes a canonical `.fpsol` atomically, warms the LRU cache, and returns `201 Created` with `Location: /api/v1/solutions/{id}` and the `SolutionSummary`.
 
+## Aggregate Flop Reports (`P4.1`)
+
+All report compute and read/mutation routes require `Entitled` (and enforce strict `user_id` isolation returning `404` across users); `GET /api/v1/reports/subsets` is public catalog metadata. Reports execute sequentially inside `JobManager`'s shared single-solve memory budget and dedicated Rayon pool so host RAM stays flat (`D-8`), persisting each flop's metrics and optional `.fpsol` drill-down archive immediately upon completion.
+
+### `GET /api/v1/reports/subsets?include_flops=false`
+
+Public catalog of FeltPrep's canonical weighted flop subsets (`25`, `47`, `95`, `184`, and `1755`), reporting flop count, total weight (`22,100.0`), texture distributions (`suit_distribution`, `pairing_distribution`, `connected_pct`), and measured holdout range-equity & Nash-EV error bounds (`docs/engine.md`). Pass `?include_flops=true` to include each canonical `(board, weight, probability, texture)` entry.
+
+### `POST /api/v1/reports/preflight`
+
+Requires `Entitled` and consumes a `Compute` rate-limit token. Body: `{ "config": SolveConfig, "subset": "25"|"47"|"95"|"184"|"1755"|"custom", "custom_flops"?: string[], "storage"?: "f32"|"i16", "save_solutions"?: bool, "lines"?: string[] }`.
+
+Samples representative flops (including the lowest-rank unpaired flop in the subset for worst-case live combo count), validates any requested shared flop-street `lines` (defaulting to BFS-discovered flop-street decision nodes via `discover_flop_lines`), and returns worst-case per-flop `TreeStats`, `admission_bytes`, `fits`, `verdict`, `estimated_seconds_per_flop`, `estimated_total_seconds`, `estimated_disk_bytes`, `available_lines`, and `lines`. Rejects board-specific node `locks` (`422 invalid_config`).
+
+### `POST /api/v1/reports`
+
+Requires `Entitled` and consumes a `Compute` rate-limit token. Same body as preflight plus optional `title` and `notes`. Verifies per-flop memory budget (`422 memory_budget_exceeded`) and estimated storage quota when `save_solutions: true` (`507 storage_quota_exceeded`), inserts `reports` and `report_flops` atomically, enqueues sequential solving, and returns `202 Accepted` with `Location: /api/v1/reports/{id}` and `ReportSummary`.
+
+### `GET /api/v1/reports` & `GET /api/v1/reports/{id}`
+
+- `GET /api/v1/reports?status=&limit=20&offset=0`: paginated list of the caller's reports ordered by `created_at DESC`.
+- `GET /api/v1/reports/{id}`: full `ReportDetail` (`ReportSummary` + base `config` + per-flop `ReportFlopSummary[]` with board, weight, texture tags, status, iterations, exploitability, wall time, and optional drill-down `solution_id`).
+
+### `GET /api/v1/reports/{id}/aggregate?line=`
+
+Returns `AggregateReportView` across all completed flops at the requested shared flop-street `line` (default `""` for root; `409 no_completed_flops` before the first flop completes):
+
+- Overall weighted action frequencies, OOP/IP EV, equity, EQR (`null` in Tournament ICM), and average exploitability, weighted by `flop.weight * (pair_mass(line) / pair_mass(root))` (exact canonical subset weights at root; Bayes-exact reach weighting at deeper lines).
+- `flops`: per-flop rows with `node_id` and `solution_id` for 1-click Study Workbench drill-down.
+- `by_high_card` (`A-high`–`2-high`), `by_suit_texture` (`monotone`, `two_tone`, `rainbow`), `by_pairing` (`unpaired`, `paired`, `trips`), `by_connectedness` (`connected`, `disconnected`), and `by_hand_class` (all 169 cells `AA`–`22` averaged across completed flops using `combo_ev_weights`).
+
+### `GET /api/v1/reports/{id}/events`
+
+Server-Sent Events (`text/event-stream`, `cache-control: no-store`, `x-accel-buffering: no`). Emits an immediate `snapshot` followed by `started`, `flop_started`, `flop_progress`, `flop_completed`, `flop_failed`, `paused`, `resumed`, `completed`, `cancelled`, and `failed` events carrying formatted `summary` readouts (e.g. `flop 18/47 · As Kd 7h · 0.27% pot · ETA 4m 12s`).
+
+### `POST /api/v1/reports/{id}/{pause,resume,cancel}`, `PATCH` & `DELETE /api/v1/reports/{id}`
+
+- `POST /pause`: cancels any in-flight flop at its next iteration boundary, resets that flop to `pending`, sets status `paused`, and preserves all completed flops.
+- `POST /resume` (consumes a `Compute` token): resumes a `paused` or `failed` report from its first pending flop, including across server restarts.
+- `POST /cancel`: cancels an active or paused report cleanly while preserving already-completed flops.
+- `PATCH /api/v1/reports/{id}`: updates `title` and/or `notes`.
+- `DELETE /api/v1/reports/{id}`: cancels if active and removes the report and its `report_flops` (`204 No Content`).
+
+On `SIGTERM` or crash recovery, `feltprep-api` (outside `FELTPREP_CANDIDATE=1`) resets any interrupted `running` flop back to `pending` and automatically resumes `queued`/`running` reports on startup without losing completed flops.
+
 ## Authentication, accounts, and super-admin routes (`FELTPREP_MODE=hosted`)
 
 Sign in with Google (OAuth 2.0 / OIDC) is the **sole** hosted sign-in provider (`D-14`). Sessions use an opaque 32-byte random cookie (`fp_session`, `HttpOnly`, `SameSite=Lax`, `Secure` outside loopback) stored strictly as a SHA-256 digest in PostgreSQL (`sessions`). All auth and admin endpoints respond with `cache-control: no-store`.
@@ -383,6 +428,8 @@ Migrations live in `server/migrations/` and are embedded in the binary. Never ed
 - `0002_solutions.sql`: `solutions` (id, nullable `user_id`, unique `slug`, title, notes, `tags text[]`, street, board, pot, effective_stack, payoff_unit, iterations, exploitability chips & `%` pot, root EVs, node count, has_locks, storage mode, `file_bytes`, `checkpoint_bytes`, `checkpoint_accessed_at`, `parent_solution_id`, `is_featured`, timestamps).
 - `0003_accounts_auth.sql`: `users` (normalized lowercase unique `email`, `display_name`, `role`: `member|owner`), `oauth_identities`, `sessions` (SHA-256 `token_hash`), `email_login_tokens`, `subscriptions` (`stripe_customer_id`, `stripe_subscription_id`, `status`: `none|trialing|active|past_due|canceled`, `current_period_end`), and `user_id` foreign keys on `solve_jobs` and `solutions`.
 - `0004_google_oauth_only.sql`: drops unused `email_login_tokens` and tightens `oauth_identities.provider` to `'google'` only (`D-14`).
+- `0005_stripe_billing.sql`: `stripe_webhook_events` deduplication table plus `stripe_price_id` and `cancel_at_period_end` on `subscriptions` (`P2.6`).
+- `0006_aggregate_reports.sql`: `reports` (report config, subset ID, tracked lines, progress counters, estimated bytes/time, lifecycle timestamps) and `report_flops` (canonical board, weight, texture axes, per-flop status, exploitability, optional `solution_id`, and JSONB per-line/169-cell metrics) (`P4.1`).
 
 ## On-disk formats
 

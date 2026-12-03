@@ -166,6 +166,9 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
     let compute = req.method() == Method::POST
         && (path == "/api/v1/preflight"
             || path == "/api/v1/solves"
+            || path == "/api/v1/reports/preflight"
+            || path == "/api/v1/reports"
+            || (path.starts_with("/api/v1/reports/") && path.ends_with("/resume"))
             || path == "/api/v1/solutions/import"
             || (path.starts_with("/api/v1/solutions/")
                 && (path.ends_with("/resume") || path.ends_with("/exploit") || path.ends_with("/lock-fit"))));
